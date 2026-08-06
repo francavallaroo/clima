@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Clima PRO Paraná</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <main class="app-container">
+        <header>
+            <h1>Paraná, ER</h1>
+            <p id="fecha-actual">Cargando datos...</p>
+            <span id="ultima-actualizacion" class="update-badge"></span>
+        </header>
+
+        <div id="error-box" class="error-box" style="display: none;"></div>
+
+        <section class="track-record-box">
+            <span id="track-record">Cargando historial de aciertos...</span>
+        </section>
+
+        <section class="weather-card">
+            <div class="main-temp-wrapper">
+                <span id="temp-min" class="temp-secundaria">--°</span>
+                <span id="temp-max" class="main-temp">--°</span>
+            </div>
+            <div class="status-box">
+                <p>Confiabilidad (Consenso entre modelos):</p>
+                <div id="confiabilidad-badge" class="badge">Conectando...</div>
+            </div>
+        </section>
+
+        <!-- Timeline horaria -->
+        <section class="hourly-forecast">
+            <h3>Próximas Horas</h3>
+            <div class="hour-list" id="lista-horaria">
+                <!-- Se llenará con JS -->
+            </div>
+        </section>
+
+        <section class="details-grid">
+            <div class="grid-item">
+                <span class="icon">💧</span>
+                <span class="label">Humedad</span>
+                <span id="val-humedad" class="value">--%</span>
+            </div>
+            <div class="grid-item">
+                <span class="icon">💨</span>
+                <span class="label">Viento</span>
+                <span id="val-viento" class="value">-- km/h</span>
+            </div>
+            <div class="grid-item">
+                <span class="icon">☔</span>
+                <span class="label">Lluvia (mm)</span>
+                <span id="val-lluvia" class="value">-- mm</span>
+            </div>
+            <div class="grid-item">
+                <span class="icon">☁️</span>
+                <span class="label">Nubosidad</span>
+                <span id="val-nubes" class="value">--%</span>
+            </div>
+            <div class="grid-item">
+                <span class="icon">☀️</span>
+                <span class="label">Índice UV</span>
+                <span id="val-uv" class="value">--</span>
+            </div>
+        </section>
+
+        <section class="models-breakdown">
+            <h3>Máximas por Modelo</h3>
+            <div class="model-list">
+                <div class="model-row"><span>ECMWF (Europeo)</span> <span id="mod-ecmwf">--°</span></div>
+                <div class="model-row"><span>GFS (Americano)</span> <span id="mod-gfs">--°</span></div>
+                <div class="model-row"><span>ICON (Alemán)</span> <span id="mod-icon">--°</span></div>
+            </div>
+        </section>
+        <!-- Pronóstico Extendido Analítico -->
+        <section class="extended-forecast">
+            <h3>Análisis Próximos 7 Días</h3>
+            <div class="forecast-list" id="lista-extendida">
+                <!-- Se llenará con JS -->
+            </div>
+        </section>
+    </main>
+    <script type="module" src="app.js"></script>
+</body>
+</html>
