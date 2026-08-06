@@ -1,0 +1,31 @@
+name: Motor Estadístico del Clima
+
+on:
+  schedule:
+    # Se ejecuta cada 4 horas. (El formato es UTC, esto asegura cobertura todo el día)
+    - cron: '0 */4 * * *'
+  workflow_dispatch: 
+    # Este comando te permite agregar un botón en GitHub para ejecutarlo a mano cuando quieras
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clonar el código
+        uses: actions/checkout@v3
+
+      - name: Configurar Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.12'
+
+      - name: Instalar librerías
+        run: pip install requests firebase-admin
+
+      - name: Reconstruir credenciales seguras
+        run: |
+          echo '${{ secrets.FIREBASE_CREDENTIALS }}' > credenciales.json
+
+      - name: Ejecutar motor de análisis
+        run: python procesar_clima.py
