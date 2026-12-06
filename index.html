@@ -107,6 +107,29 @@
   .pbar.now .hr{ color:var(--coral); font-weight:700; }
   .stale-note{ color:#b4690e; font-weight:600; }
   .method{ font-size:12px; color:var(--ink-soft); line-height:1.55; margin-top:12px; }
+
+  .hero{ background:linear-gradient(160deg, rgba(127,184,204,0.22), rgba(255,255,255,0.04)); border:1px solid rgba(255,255,255,0.12); border-radius:22px; padding:18px 20px 20px; margin-bottom:14px; }
+  .hero-top{ display:flex; justify-content:space-between; gap:8px; font-family:var(--font-mono); font-size:11.5px; letter-spacing:0.06em; text-transform:uppercase; color:var(--sky); }
+  .hero-main{ display:flex; align-items:center; gap:18px; margin-top:8px; }
+  .hero-temp{ font-family:var(--font-display); font-weight:700; font-size:clamp(64px,22vw,92px); line-height:1; letter-spacing:-0.03em; }
+  .hero-side{ font-size:14px; line-height:1.6; color:var(--sand); }
+  .hero-sky{ font-size:16px; font-weight:600; color:var(--sand-soft); }
+  .verdict .models-row{ margin-top:2px; }
+  details.more{ margin-top:12px; font-size:13px; color:var(--ink-soft); }
+  details.more summary{ cursor:pointer; font-family:var(--font-mono); font-size:12px; }
+  .slot-row{ display:flex; gap:14px; flex-wrap:wrap; margin-bottom:12px; font-size:14px; }
+  .slot-row select{ font-family:var(--font-mono); font-size:15px; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--sand); color:var(--ink); margin-left:4px; }
+  .slot-res{ display:flex; align-items:center; gap:14px; }
+  .slot-pct{ font-family:var(--font-display); font-weight:700; font-size:36px; min-width:84px; }
+  .slot-sub{ font-size:12.5px; color:var(--ink-soft); }
+  .precip-chart.tall{ height:128px; }
+  button.pbar{ background:none; border:none; padding:0; font:inherit; color:inherit; cursor:pointer; border-radius:8px; }
+  .pbar.sel{ background:rgba(22,48,47,0.07); }
+  .pbar .pct{ font-size:11.5px; }
+  .pbar .tmp{ font-size:12px; font-family:var(--font-mono); font-weight:600; color:var(--ink); margin-top:2px; min-height:15px; }
+  .bar-detail{ margin-top:12px; font-size:14px; color:var(--ink-soft); min-height:20px; }
+  .stat-box .val{ font-size:16px; }
+  .stats-grid{ grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); }
 </style>
 </head>
 <body>
@@ -188,7 +211,7 @@ const db = getFirestore(fbApp);
     return dirs[Math.round(((deg % 360) / 45)) % 8];
   }
 
-  let state = { days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false };
+  let state = { slot:null, days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false };
 
   // --- Tiempo local de Paraná (independiente del dispositivo) ---
   const pad = n => String(n).padStart(2,'0');
@@ -215,9 +238,9 @@ const db = getFirestore(fbApp);
   // --- Datos ---
   async function fetchPrimary(){
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}` +
-      `&current=temperature_2m,relative_humidity_2m,precipitation,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
-      `&hourly=precipitation_probability,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
-      `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,weather_code,relative_humidity_2m_mean,cloud_cover_mean,uv_index_max` +
+      `&current=temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,precipitation,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
+      `&hourly=precipitation_probability,temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
+      `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,weather_code,relative_humidity_2m_mean,cloud_cover_mean,uv_index_max,sunrise,sunset` +
       `&timezone=${encodeURIComponent(TZ)}&forecast_days=4&wind_speed_unit=kn`;
     const res = await fetch(url);
     if(!res.ok) throw new Error('Fallo el pronóstico principal: ' + res.status);
@@ -281,6 +304,8 @@ const db = getFirestore(fbApp);
         humidityMean: primary.daily.relative_humidity_2m_mean ? primary.daily.relative_humidity_2m_mean[i] : null,
         cloudMean: primary.daily.cloud_cover_mean ? primary.daily.cloud_cover_mean[i] : null,
         uvMax: primary.daily.uv_index_max ? primary.daily.uv_index_max[i] : null,
+        sunrise: primary.daily.sunrise ? primary.daily.sunrise[i] : null,
+        sunset: primary.daily.sunset ? primary.daily.sunset[i] : null,
       });
     });
     return Object.values(days).filter(d => d.hours.length >= 20).sort((a,b) => a.fecha.localeCompare(b.fecha));
@@ -433,38 +458,114 @@ const db = getFirestore(fbApp);
   function ageText(m){ return m < 60 ? `${m} min` : `${Math.round(m/60)} h`; }
 
   // --- Render ---
+  const kmh = kn => Math.round((kn||0) * KN_TO_KMH);
+  function windFrom(deg){
+    const n = ['del Norte','del Noreste','del Este','del Sudeste','del Sur','del Sudoeste','del Oeste','del Noroeste'];
+    return n[Math.round(((deg||0) % 360) / 45) % 8];
+  }
+  function uvLabel(uv){
+    if(uv == null) return '';
+    if(uv < 3) return 'bajo';
+    if(uv < 6) return 'moderado';
+    if(uv < 8) return 'alto';
+    if(uv < 11) return 'muy alto';
+    return 'extremo';
+  }
+  function hpSlice(key, from, to){
+    const out = [];
+    if(!state.hp || !state.hp[key]) return out;
+    state.hp.times.forEach((t,i) => { const v = state.hp[key][i]; if(t >= from && t < to && v != null) out.push(v); });
+    return out;
+  }
+  const avg = a => a.length ? a.reduce((x,y) => x+y, 0) / a.length : null;
+
   function render(){
     const app = document.getElementById('app');
     if(!state.days.length){ app.innerHTML = '<div class="fetch-error">No hay datos todavía.</div>'; return; }
     const now = nowLocal();
-    const days = state.days.filter(d => d.fecha >= now.slice(0,10));   // fuera días ya pasados
+    const days = state.days.filter(d => d.fecha >= now.slice(0,10));
     if(!days.length){ app.innerHTML = '<div class="loading"><span class="spinner"></span>Los datos guardados vencieron, actualizando…</div>'; return; }
     if(!state.activeId || !days.find(d => d.fecha === state.activeId)) state.activeId = days[0].fecha;
 
     const active = days.find(d => d.fecha === state.activeId);
     const an = analyzeDay(active, now);
-    const maxKn = active.windMax || 0;
-    const cat = windCategory(maxKn);
-    document.documentElement.style.setProperty('--wind-strength', Math.min(maxKn / 30, 1).toFixed(2));
+    const cat = windCategory(active.windMax || 0);
+    document.documentElement.style.setProperty('--wind-strength', Math.min((active.windMax||0) / 30, 1).toFixed(2));
 
     app.innerHTML =
-      verdictHTML(active, an) +
-      sockHTML(active, cat, an) +
-      statsHTML(active) +
+      heroHTML(now) +
       `<div class="chip-row">${chipsHTML(days, now)}</div>` +
-      cardHTML(active, cat, an) +
+      verdictHTML(active, an, now) +
+      `<div class="card" id="slot-box">${slotInner(active, now)}</div>` +
+      hoursHTML(an) +
+      detailsHTML(active, cat) +
       footerHTML();
 
     document.querySelectorAll('.day-chip').forEach(btn => {
       btn.addEventListener('click', () => { state.activeId = btn.dataset.fecha; render(); });
     });
+    wireSlot(active, now);
+    wireBars(an);
   }
 
-  function verdictHTML(day, an){
+  // Arriba de todo: cómo está el tiempo AHORA
+  function heroHTML(now){
+    const c = state.current;
+    const today = state.days.find(d => d.fecha === now.slice(0,10));
+    const temp = c && c.temperature_2m != null ? Math.round(c.temperature_2m) : '--';
+    const feels = c && c.apparent_temperature != null ? Math.round(c.apparent_temperature) : null;
+    const m = ageMin();
+    const stale = m != null && m * 60000 > STALE_MS;
+    const asOf = c && c.time ? c.time.slice(11,16) : null;
+    return `
+    <div class="hero">
+      <div class="hero-top"><span>Paraná · ahora</span><span>${asOf ? 'medido a las ' + asOf + ' hs' : ''}</span></div>
+      <div class="hero-main">
+        <div class="hero-temp">${temp}°</div>
+        <div class="hero-side">
+          <div class="hero-sky">${c ? wcodeLabel(c.weather_code) : ''}</div>
+          ${feels != null ? `<div>Sensación de ${feels}°</div>` : ''}
+          ${today ? `<div>Hoy: mín ${Math.round(today.tempMin)}° · máx ${Math.round(today.tempMax)}°</div>` : ''}
+        </div>
+      </div>
+      ${stale ? `<div class="stale-note" style="margin-top:8px;font-size:12.5px">⚠ Dato guardado de hace ${ageText(m)}, actualizando…</div>` : ''}
+    </div>`;
+  }
+
+  function chipsHTML(days, now){
+    return days.map(d => {
+      const active = d.fecha === state.activeId ? 'active' : '';
+      const a = analyzeDay(d, now);
+      const label = d.fecha === now.slice(0,10) ? 'Hoy' : fmtDate(d.fecha).split(',')[0];
+      return `<button class="day-chip ${active}" data-fecha="${d.fecha}">${label} · ${Math.round(d.tempMax ?? 0)}° · 💧${a ? pctText(a.p) : '--'}</button>`;
+    }).join('');
+  }
+
+  function bringChips(day, an, now){
+    const out = [];
+    const tmax = day.tempMax, tmin = day.tempMin;
+    if(tmax != null){
+      if(tmax < 12) out.push('🧥 Abrigo grueso');
+      else if(tmax < 18) out.push('🧥 Campera');
+      else if(tmax < 25) out.push('👕 Ropa liviana');
+      else if(tmax < 31) out.push('👕 Ropa fresca');
+      else out.push('🥵 Ropa muy fresca y agua');
+      if(tmin != null && tmin < 15 && tmax >= 20) out.push('🧣 Algo de abrigo para la mañana y la noche');
+    }
+    if(an){
+      if(an.p >= 0.65) out.push('☔ Paraguas o piloto');
+      else if(an.p >= 0.30) out.push('☂️ Paraguas por las dudas');
+    }
+    const lateToday = an && an.isToday && parseInt(now.slice(11,13),10) >= 18;
+    if(day.uvMax != null && day.uvMax >= 6 && !lateToday) out.push('🧴 Protector solar');
+    if(kmh(day.windMax) >= 40) out.push('💨 Mucho viento');
+    return out;
+  }
+
+  function verdictHTML(day, an, now){
     if(!an) return '';
     const v = verdictFor(an.p);
     const lines = [];
-
     if(an.isToday && state.current && state.current.precipitation > 0){
       lines.push(`🌧️ <span><b>Ahora está lloviendo</b> (${fmtMm(state.current.precipitation)} mm en la última medición).</span>`);
     }
@@ -473,7 +574,7 @@ const db = getFirestore(fbApp);
       if(risky.length){
         const best = [...risky].sort((x,y) => y.p - x.p)[0];
         const rest = risky.filter(w => w !== best).map(w => `${w.label} ${pctText(w.p)}`).join(', ');
-        lines.push(`⏰ <span><b>Cuándo:</b> lo más probable es a la ${best.label === 'mañana' ? 'mañana' : best.label} (${pctText(best.p)} de chances${rest ? '; también ' + rest : ''}).</span>`);
+        lines.push(`⏰ <span><b>Cuándo:</b> lo más probable es a la ${best.label} (${pctText(best.p)} de chances${rest ? '; también ' + rest : ''}).</span>`);
       } else {
         lines.push(`⏰ <span><b>Cuándo:</b> no hay una franja clara; el riesgo está repartido durante el día.</span>`);
       }
@@ -484,16 +585,15 @@ const db = getFirestore(fbApp);
         : `lo normal es ${fmtMm(an.mmTypical)} mm y en el peor escenario razonable hasta ${fmtMm(an.mmHigh)} mm`;
       lines.push(`☔ <span><b>Cuánto:</b> si llueve, ${rango} (${amountLabel(an.mmTypical)}).</span>`);
     }
-    lines.push(`🎒 <span><b>Qué hacer:</b> ${v.tip}</span>`);
-
     const conf = confidenceFor(an.perModel);
     if(conf) lines.push(`🧭 <span style="color:${conf.color};font-weight:600">${conf.label}</span>`);
     if(an.source !== 'ens') lines.push(`<span class="stale-note">⚠ Estimación aproximada: no se pudieron cargar los ensembles, se usa el modelo principal.</span>`);
 
+    const bring = bringChips(day, an, now);
     const pills = an.perModel ? Object.entries(an.perModel).map(([k,p]) =>
       `<span class="model-badge">${MODEL_NAMES[k] || k}: ${pctText(p)}</span>`).join('') : '';
-
     const sub = an.isToday ? `Lo que queda de hoy (desde las ${pad(parseInt(an.from.slice(11,13),10))}:00 hasta medianoche)` : fmtDate(day.fecha);
+
     return `
     <div class="card verdict" style="--vcolor:${v.color}">
       <div class="verdict-head">
@@ -502,87 +602,117 @@ const db = getFirestore(fbApp);
         <div class="verdict-pct" title="Probabilidad de que caiga al menos ${RAIN_MM} mm">${pctText(an.p)}</div>
       </div>
       <ul class="verdict-lines">${lines.map(l => `<li style="display:flex;gap:8px">${l}</li>`).join('')}</ul>
-      ${pills ? `<div class="section-label">Probabilidad según cada modelo</div><div class="models-row">${pills}</div>` : ''}
+      ${bring.length ? `<div class="section-label">Qué llevar</div><div class="models-row">${bring.map(b => `<span class="model-badge">${b}</span>`).join('')}</div>` : ''}
+      ${pills ? `<details class="more"><summary>Ver detalle por modelo</summary><div class="models-row">${pills}</div></details>` : ''}
     </div>`;
   }
 
-  function sockHTML(day, cat, an){
-    const kmh = Math.round((day.windMax||0) * KN_TO_KMH);
+  // --- "¿Salgo en este horario?" ---
+  function ensureSlot(day, now){
+    const isToday = day.fecha === now.slice(0,10);
+    const minH = isToday ? parseInt(now.slice(11,13),10) : 0;
+    const s = state.slot;
+    const ok = s && s.fecha === day.fecha && s.from >= minH && s.from <= 23 && s.to > s.from && s.to <= 24;
+    if(!ok){
+      const f = isToday ? Math.min(minH + 1, 23) : 9;
+      state.slot = { fecha: day.fecha, from: f, to: isToday ? Math.min(f + 3, 24) : 21 };
+    }
+    return { s: state.slot, minH };
+  }
+
+  function slotInner(day, now){
+    const { s, minH } = ensureSlot(day, now);
+    const opts = (lo, hi, sel) => { let o = ''; for(let h=lo; h<=hi; h++) o += `<option value="${h}" ${h===sel?'selected':''}>${pad(h === 24 ? 24 : h)}:00</option>`; return o; };
+    const from = day.fecha + 'T' + pad(s.from) + ':00';
+    const to = s.to === 24 ? nextDay(day.fecha) + 'T00:00' : day.fecha + 'T' + pad(s.to) + ':00';
+    const st = rangeStats(from, to, BLOCK_MM);
+    const p = st ? st.p : fallbackP(from, to);
+    const ts = hpSlice('t', from, to);
+    let result;
+    if(p == null){
+      result = '<div class="slot-sub">No hay datos para ese rango.</div>';
+    } else {
+      const v = verdictFor(p);
+      const tmp = ts.length ? (Math.round(Math.min(...ts)) === Math.round(Math.max(...ts)) ? ` · temperatura de ${Math.round(ts[0])}°` : ` · temperatura de ${Math.round(Math.min(...ts))}° a ${Math.round(Math.max(...ts))}°`) : '';
+      result = `<div class="slot-res"><span class="slot-pct">${pctText(p)}</span><span><b>${v.icon} ${v.title}</b><br><span class="slot-sub">entre las ${s.from} y las ${s.to} h${tmp}</span></span></div>`;
+    }
     return `
-    <div class="sock-panel">
-      <svg class="sock-svg" viewBox="0 0 60 90">
-        <line class="pole" x1="14" y1="6" x2="14" y2="82"/>
-        <g class="sock"><path d="M14 12 L56 18 L48 24 L54 30 L44 34 L14 30 Z" fill="${cat.color}" opacity="0.92"/></g>
-      </svg>
-      <div class="sock-readout">
-        <div class="big">${cat.label}<small>${Math.round((day.windMax||0))} nudos</small></div>
-        <div class="sub">Viento hasta ${kmh} km/h · ráfagas ${Math.round((day.gustMax||0)*KN_TO_KMH)} km/h · ${wcodeLabel(day.wcodeDay)}</div>
+      <div class="card-head"><h2 style="font-size:16px;">¿Salgo en este horario?</h2></div>
+      <div class="slot-row">
+        <label>Desde <select id="slot-from">${opts(minH, 23, s.from)}</select></label>
+        <label>hasta <select id="slot-to">${opts(s.from + 1, 24, s.to)}</select></label>
       </div>
-    </div>`;
+      ${result}`;
   }
 
-  function statsHTML(activeDay){
-    const c = state.current;
-    const humidityNow = c ? Math.round(c.relative_humidity_2m) : null;
-    const windNow = c ? Math.round(c.wind_speed_10m * KN_TO_KMH) : null;
-    const rainNow = c ? c.precipitation : null;
-    const cloudNow = c ? Math.round(c.cloud_cover) : null;
-    const uv = activeDay.uvMax != null ? Math.round(activeDay.uvMax * 10) / 10 : null;
-    const m = ageMin();
-    const stale = m != null && m * 60000 > STALE_MS;
-    const asOf = c && c.time ? c.time.slice(11,16) : null;
-    const sub = asOf
-      ? `Medido a las ${asOf} hs` + (stale ? ` · <span class="stale-note">⚠ dato guardado de hace ${ageText(m)}, actualizando…</span>` : '')
-      : '';
+  function wireSlot(day, now){
+    const box = document.getElementById('slot-box');
+    const f = document.getElementById('slot-from'), t = document.getElementById('slot-to');
+    if(!box || !f || !t) return;
+    const update = () => {
+      let from = parseInt(f.value,10), to = parseInt(t.value,10);
+      if(to <= from) to = Math.min(from + 1, 24);
+      state.slot = { fecha: day.fecha, from, to };
+      box.innerHTML = slotInner(day, now);
+      wireSlot(day, now);
+    };
+    f.addEventListener('change', update);
+    t.addEventListener('change', update);
+  }
+
+  // --- Próximas horas (tocables) ---
+  function hoursHTML(an){
+    if(!an) return '';
+    const chart = an.blocks.map((b,i) => {
+      const pct = Math.round(b.p * 100);
+      const t = avg(hpSlice('t', b.from, b.to));
+      return `<button class="pbar ${b.now ? 'now' : ''}" data-i="${i}"><span class="pct">${pctText(b.p)}</span><div class="fill" style="height:${Math.max(pct,4)}%"></div><span class="hr">${b.label}</span><span class="tmp">${t != null ? Math.round(t) + '°' : ''}</span></button>`;
+    }).join('');
     return `
     <div class="card">
-      <div class="card-head"><h2 style="font-size:16px;">Ahora mismo</h2></div>
-      ${sub ? `<div class="card-subtitle">${sub}</div>` : ''}
-      <div class="stats-grid">
-        <div class="stat-box"><div class="icon">💧</div><div class="val">${humidityNow ?? '--'}%</div><div class="lbl">Humedad</div></div>
-        <div class="stat-box"><div class="icon">💨</div><div class="val">${windNow ?? '--'} km/h</div><div class="lbl">Viento</div></div>
-        <div class="stat-box"><div class="icon">☔</div><div class="val">${rainNow ?? '--'} mm</div><div class="lbl">Lluvia</div></div>
-        <div class="stat-box"><div class="icon">☁️</div><div class="val">${cloudNow ?? '--'}%</div><div class="lbl">Nubosidad</div></div>
-        <div class="stat-box"><div class="icon">☀️</div><div class="val">${uv ?? '--'}</div><div class="lbl">UV máx. hoy</div></div>
-      </div>
+      <div class="card-head"><h2 style="font-size:16px;">${an.isToday ? 'Próximas 24 horas' : 'Hora por hora'}</h2></div>
+      <div class="card-subtitle">Chances de lluvia y temperatura, cada 3 horas</div>
+      <div class="precip-chart tall">${chart}</div>
+      <div class="bar-detail" id="bar-detail">Tocá una franja para ver el detalle.</div>
     </div>`;
   }
 
-  function chipsHTML(days, now){
-    return days.map(d => {
-      const active = d.fecha === state.activeId ? 'active' : '';
-      const a = analyzeDay(d, now);
-      const label = d.fecha === now.slice(0,10) ? 'Hoy' : fmtDate(d.fecha).split(',')[0];
-      return `<button class="day-chip ${active}" data-fecha="${d.fecha}">${label} · ${a ? pctText(a.p) : '--'}</button>`;
-    }).join('');
+  function wireBars(an){
+    if(!an) return;
+    const det = document.getElementById('bar-detail');
+    document.querySelectorAll('.pbar[data-i]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const b = an.blocks[parseInt(btn.dataset.i,10)];
+        document.querySelectorAll('.pbar.sel').forEach(x => x.classList.remove('sel'));
+        btn.classList.add('sel');
+        const h1 = b.from.slice(11,13), h2 = b.to.slice(11,13);
+        const t = avg(hpSlice('t', b.from, b.to)), w = avg(hpSlice('w', b.from, b.to));
+        if(det) det.textContent = `${h1} a ${h2} h: ${pctText(b.p)} de chances de lluvia` +
+          (t != null ? ` · ${Math.round(t)}°` : '') + (w != null ? ` · viento ${kmh(w)} km/h` : '');
+      });
+    });
   }
 
-  function cardHTML(day, cat, an){
-    const chart = (an ? an.blocks : []).map(b => {
-      const pct = Math.round(b.p * 100);
-      return `<div class="pbar ${b.now ? 'now' : ''}"><span class="pct">${pctText(b.p)}</span><div class="fill" style="height:${Math.max(pct,4)}%"></div><span class="hr">${b.label}</span></div>`;
-    }).join('');
-
+  // --- Detalles del día (una sola vez cada dato) ---
+  function detailsHTML(day, cat){
+    const uv = day.uvMax != null ? Math.round(day.uvMax * 10) / 10 : null;
+    const sun = (day.sunrise && day.sunset) ? `${day.sunrise.slice(11,16)} / ${day.sunset.slice(11,16)}` : '--';
     return `
     <div class="card">
       <div class="card-head">
-        <div>
-          <h2>${fmtDate(day.fecha)}</h2>
-          <div class="wcode">${wcodeLabel(day.wcodeDay)}</div>
+        <div><h2 style="font-size:16px;">Detalles · ${fmtDate(day.fecha)}</h2><div class="wcode">${wcodeLabel(day.wcodeDay)}</div></div>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-box"><div class="icon">🌡️</div><div class="val">${Math.round(day.tempMin ?? 0)}° / ${Math.round(day.tempMax ?? 0)}°</div><div class="lbl">Mínima / máxima</div></div>
+        <div class="stat-box">
+          <svg class="sock-svg" viewBox="0 0 60 90" style="width:34px;height:34px"><line class="pole" x1="14" y1="6" x2="14" y2="82"/><g class="sock"><path d="M14 12 L56 18 L48 24 L54 30 L44 34 L14 30 Z" fill="${cat.color}" opacity="0.92"/></g></svg>
+          <div class="val">${kmh(day.windMax)} km/h</div><div class="lbl">Viento ${windFrom(day.dirDominant)} · ${cat.label.toLowerCase()}</div><div class="lbl">ráfagas hasta ${kmh(day.gustMax)}</div>
         </div>
-        <div class="temps">${Math.round(day.tempMin ?? 0)}° / <b>${Math.round(day.tempMax ?? 0)}°</b></div>
+        <div class="stat-box"><div class="icon">💧</div><div class="val">${day.humidityMean != null ? Math.round(day.humidityMean) : '--'}%</div><div class="lbl">Humedad promedio</div></div>
+        <div class="stat-box"><div class="icon">☀️</div><div class="val">${uv ?? '--'}${uv != null ? ' · ' + uvLabel(uv) : ''}</div><div class="lbl">Índice UV máximo</div></div>
+        <div class="stat-box"><div class="icon">☁️</div><div class="val">${day.cloudMean != null ? Math.round(day.cloudMean) : '--'}%</div><div class="lbl">Nubosidad promedio</div></div>
+        <div class="stat-box"><div class="icon">🌅</div><div class="val">${sun}</div><div class="lbl">Sale / se pone el sol</div></div>
       </div>
-
-      <div class="meta-row">
-        <span class="meta-pill"><span class="dot" style="background:${cat.color}"></span>Viento ${day.windMax||0} kn (ráf. ${day.gustMax||0})</span>
-        <span class="meta-pill">↗ Predominante: ${degToCompass(day.dirDominant||0)}</span>
-        <span class="meta-pill">💧 Humedad ${day.humidityMean != null ? Math.round(day.humidityMean) : '--'}%</span>
-        <span class="meta-pill">☁️ Nubosidad ${day.cloudMean != null ? Math.round(day.cloudMean) : '--'}%</span>
-        <span class="meta-pill">☀️ UV ${day.uvMax != null ? Math.round(day.uvMax*10)/10 : '--'}</span>
-      </div>
-
-      <div class="section-label">${an && an.isToday ? 'Chances de lluvia en las próximas 24 horas (cada 3 h)' : 'Chances de lluvia por franja de 3 horas'}</div>
-      <div class="precip-chart">${chart}</div>
     </div>`;
   }
 
@@ -611,7 +741,7 @@ const db = getFirestore(fbApp);
       let ens = null;
       try{ ens = await fetchEnsemble(); }catch(e){ console.error('ensembles falló', e); }
       state.days = buildDays(primary);
-      state.hp = { times: primary.hourly.time, p: primary.hourly.precipitation_probability || [] };
+      state.hp = { times: primary.hourly.time, p: primary.hourly.precipitation_probability || [], t: primary.hourly.temperature_2m || [], w: primary.hourly.wind_speed_10m || [] };
       if(ens){ state.ens = ens; state.ensFresh = true; } else { state.ensFresh = false; }
       state.current = primary.current || null;
       state.fetchedAt = new Date().toISOString();
