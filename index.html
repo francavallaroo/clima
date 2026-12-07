@@ -130,16 +130,26 @@
   .bar-detail{ margin-top:12px; font-size:14px; color:var(--ink-soft); min-height:20px; }
   .stat-box .val{ font-size:16px; }
   .stats-grid{ grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); }
+
+  .rel-big{ font-family:var(--font-display); font-weight:700; font-size:22px; }
+  .rel-list{ display:flex; flex-direction:column; gap:6px; font-size:13px; }
+  .rel-row{ display:grid; grid-template-columns:78px 1fr 1.3fr 22px; gap:6px; align-items:center; padding:7px 9px; background:var(--sand); border-radius:10px; font-family:var(--font-mono); font-size:12px; }
+  .rel-date{ color:var(--ink-soft); text-transform:capitalize; }
+
+  .city-tabs{ display:flex; gap:8px; margin:6px 0 4px; }
+  .city-tab{ flex:1; font-family:var(--font-display); font-weight:600; font-size:15px; padding:11px 10px; border-radius:14px; border:1px solid rgba(255,255,255,0.14); background:rgba(255,255,255,0.05); color:var(--sand); cursor:pointer; }
+  .city-tab.active{ background:var(--amber); color:var(--river-deep); border-color:var(--amber); }
 </style>
 </head>
 <body>
 <div class="shell">
   <header>
     <div class="eyebrow">Open-Meteo · ensembles GFS · ECMWF · ICON</div>
-    <h1>Clima Paraná</h1>
+    <h1 id="city-title">Clima Paraná</h1>
     <p class="subtitle">Corre más de 100 simulaciones del tiempo y cuenta en cuántas llueve. Te dice si va a llover, cuándo y cuánto, con la confianza a la vista.</p>
-    <div id="track-pill" class="track-badge" style="display:none;"></div>
   </header>
+
+  <div class="city-tabs" id="city-tabs"></div>
 
   <div class="status-bar">
     <span id="status-text">Iniciando…</span>
@@ -150,25 +160,26 @@
 </div>
 
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
-import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-firestore.js";
-
-// Config pública de cliente (no es la clave de admin).
-const firebaseConfig = {
-    apiKey: "AIzaSyBY_kVXhfD8EpV128ITA5ILUlxG4qpvx5U",
-    authDomain: "clima-parana.firebaseapp.com",
-    projectId: "clima-parana",
-    storageBucket: "clima-parana.firebasestorage.app",
-    messagingSenderId: "290986379031",
-    appId: "1:290986379031:web:04bd3d2d752cffd88d5952"
-};
-const fbApp = initializeApp(firebaseConfig);
-const db = getFirestore(fbApp);
 
 (function(){
-  const LAT = -31.7333, LON = -60.5333;
+  // Ciudades disponibles (misma zona horaria: Argentina)
+  const CITIES = {
+    parana:      { name:'Paraná',        lat:-31.7333, lon:-60.5333 },
+    mardelplata: { name:'Mar del Plata', lat:-38.0055, lon:-57.5426 },
+  };
+  const CITY_STORE = 'clima-ia-ciudad';
+  function pickCity(){
+    try{
+      const h = (typeof location !== 'undefined' ? location.hash : '').replace('#','');
+      if(CITIES[h]) return h;
+      const s = localStorage.getItem(CITY_STORE);
+      if(CITIES[s]) return s;
+    }catch(e){}
+    return 'parana';
+  }
+  let cityKey = pickCity();
   const TZ = 'America/Argentina/Buenos_Aires';   // TODO el cálculo de "ahora" usa esta zona, no la del dispositivo
-  const STORAGE_KEY = 'clima-ia-parana-v2';
+  const STORAGE_PREFIX = 'clima-ia-v2-';
   const KN_TO_KMH = 1.852;
 
   // Ensembles: cada modelo corre decenas de "escenarios" (miembros) con pequeñas variaciones.
@@ -211,7 +222,10 @@ const db = getFirestore(fbApp);
     return dirs[Math.round(((deg % 360) / 45)) % 8];
   }
 
-  let state = { slot:null, days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false };
+  const newState = () => ({ slot:null, days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false });
+  const stores = {};
+  let state = stores[cityKey] = newState();
+  const city = () => CITIES[cityKey];
 
   // --- Tiempo local de Paraná (independiente del dispositivo) ---
   const pad = n => String(n).padStart(2,'0');
@@ -223,21 +237,21 @@ const db = getFirestore(fbApp);
   function addHours(s, n){ const d = new Date(s.slice(0,13) + ':00:00Z'); d.setUTCHours(d.getUTCHours()+n); return d.toISOString().slice(0,16); }
 
   // --- Cache local ---
-  function loadCache(){
-    try{ const raw = localStorage.getItem(STORAGE_KEY); return raw ? JSON.parse(raw) : null; }
+  function loadCache(key){
+    try{ const raw = localStorage.getItem(STORAGE_PREFIX + key); return raw ? JSON.parse(raw) : null; }
     catch(e){ return null; }
   }
-  function saveCache(){
+  function saveCache(key, st){
     try{
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        days: state.days, ens: state.ens, hp: state.hp, fetchedAt: state.fetchedAt, current: state.current,
+      localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify({
+        days: st.days, ens: st.ens, hp: st.hp, fetchedAt: st.fetchedAt, current: st.current,
       }));
     }catch(e){ console.error('No se pudo guardar cache', e); }
   }
 
   // --- Datos ---
-  async function fetchPrimary(){
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}` +
+  async function fetchPrimary(c){
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}` +
       `&current=temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,precipitation,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
       `&hourly=precipitation_probability,temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
       `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,weather_code,relative_humidity_2m_mean,cloud_cover_mean,uv_index_max,sunrise,sunset` +
@@ -247,8 +261,8 @@ const db = getFirestore(fbApp);
     return res.json();
   }
 
-  async function fetchEnsemble(){
-    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${LAT}&longitude=${LON}` +
+  async function fetchEnsemble(c){
+    const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${c.lat}&longitude=${c.lon}` +
       `&hourly=precipitation&models=${ENS_MODELS}&timezone=${encodeURIComponent(TZ)}&forecast_days=4`;
     const res = await fetch(url);
     if(!res.ok) throw new Error('Fallaron los ensembles: ' + res.status);
@@ -263,25 +277,6 @@ const db = getFirestore(fbApp);
     });
     if(!members.length) throw new Error('Los ensembles vinieron vacíos');
     return { times: j.hourly.time, members };
-  }
-
-  async function loadTrackRecord(){
-    try{
-      const snap = await getDoc(doc(db, 'estadisticas', 'resumen'));
-      const pill = document.getElementById('track-pill');
-      if(!pill) return;
-      if(snap.exists() && snap.data().total > 0){
-        const d = snap.data();
-        let txt = `📊 Últimos ${d.total} días: acertamos ${d.porcentaje_acierto}%`;
-        if(typeof d.llovio_n === 'number' && d.llovio_n > 0){
-          txt += ` · llovió ${d.llovio_n} ${d.llovio_n === 1 ? 'vez' : 'veces'} y lo anticipamos ${d.llovio_anticipado_n}`;
-        }
-        pill.textContent = txt;
-        pill.style.display = 'inline-block';
-      } else {
-        pill.style.display = 'none';
-      }
-    }catch(e){ console.error('No se pudo leer el track record', e); }
   }
 
   function buildDays(primary){
@@ -440,15 +435,6 @@ const db = getFirestore(fbApp);
     return            { icon:'🌧️', title:'Va a llover casi seguro',           color:'var(--coral)', tip:'Contá con lluvia.' };
   }
 
-  function confidenceFor(perModel){
-    const v = perModel ? Object.values(perModel) : [];
-    if(v.length < 2) return null;
-    const spread = Math.max(...v) - Math.min(...v);
-    if(spread <= 0.15) return { label:'Los modelos coinciden: pronóstico confiable',          color:'var(--green)' };
-    if(spread <= 0.35) return { label:'Los modelos coinciden en parte: confianza media',      color:'var(--amber)' };
-    return                    { label:'Los modelos no se ponen de acuerdo: tomalo con cautela', color:'var(--coral)' };
-  }
-
   function fmtDate(iso){
     const d = new Date(iso + 'T12:00:00');
     return d.toLocaleDateString('es-AR', { weekday:'long', day:'numeric', month:'long' });
@@ -519,7 +505,7 @@ const db = getFirestore(fbApp);
     const asOf = c && c.time ? c.time.slice(11,16) : null;
     return `
     <div class="hero">
-      <div class="hero-top"><span>Paraná · ahora</span><span>${asOf ? 'medido a las ' + asOf + ' hs' : ''}</span></div>
+      <div class="hero-top"><span>${city().name} · ahora</span><span>${asOf ? 'medido a las ' + asOf + ' hs' : ''}</span></div>
       <div class="hero-main">
         <div class="hero-temp">${temp}°</div>
         <div class="hero-side">
@@ -573,25 +559,17 @@ const db = getFirestore(fbApp);
       const risky = an.windows.filter(w => w.p >= 0.25);
       if(risky.length){
         const best = [...risky].sort((x,y) => y.p - x.p)[0];
-        const rest = risky.filter(w => w !== best).map(w => `${w.label} ${pctText(w.p)}`).join(', ');
-        lines.push(`⏰ <span><b>Cuándo:</b> lo más probable es a la ${best.label} (${pctText(best.p)} de chances${rest ? '; también ' + rest : ''}).</span>`);
+        lines.push(`⏰ <span><b>Cuándo:</b> lo más probable es a la ${best.label}.</span>`);
       } else {
         lines.push(`⏰ <span><b>Cuándo:</b> no hay una franja clara; el riesgo está repartido durante el día.</span>`);
       }
     }
     if(an.source === 'ens' && an.p >= 0.30 && an.mmTypical > 0){
-      const rango = fmtMm(an.mmHigh) === fmtMm(an.mmTypical)
-        ? `alrededor de ${fmtMm(an.mmTypical)} mm`
-        : `lo normal es ${fmtMm(an.mmTypical)} mm y en el peor escenario razonable hasta ${fmtMm(an.mmHigh)} mm`;
-      lines.push(`☔ <span><b>Cuánto:</b> si llueve, ${rango} (${amountLabel(an.mmTypical)}).</span>`);
+      lines.push(`☔ <span><b>Cuánto:</b> si llueve, alrededor de ${fmtMm(an.mmTypical)} mm (${amountLabel(an.mmTypical)}).</span>`);
     }
-    const conf = confidenceFor(an.perModel);
-    if(conf) lines.push(`🧭 <span style="color:${conf.color};font-weight:600">${conf.label}</span>`);
-    if(an.source !== 'ens') lines.push(`<span class="stale-note">⚠ Estimación aproximada: no se pudieron cargar los ensembles, se usa el modelo principal.</span>`);
+    if(an.source !== 'ens') lines.push(`<span class="stale-note">⚠ Estimación aproximada: no se pudieron cargar los datos más detallados.</span>`);
 
     const bring = bringChips(day, an, now);
-    const pills = an.perModel ? Object.entries(an.perModel).map(([k,p]) =>
-      `<span class="model-badge">${MODEL_NAMES[k] || k}: ${pctText(p)}</span>`).join('') : '';
     const sub = an.isToday ? `Lo que queda de hoy (desde las ${pad(parseInt(an.from.slice(11,13),10))}:00 hasta medianoche)` : fmtDate(day.fecha);
 
     return `
@@ -603,7 +581,6 @@ const db = getFirestore(fbApp);
       </div>
       <ul class="verdict-lines">${lines.map(l => `<li style="display:flex;gap:8px">${l}</li>`).join('')}</ul>
       ${bring.length ? `<div class="section-label">Qué llevar</div><div class="models-row">${bring.map(b => `<span class="model-badge">${b}</span>`).join('')}</div>` : ''}
-      ${pills ? `<details class="more"><summary>Ver detalle por modelo</summary><div class="models-row">${pills}</div></details>` : ''}
     </div>`;
   }
 
@@ -716,42 +693,45 @@ const db = getFirestore(fbApp);
     </div>`;
   }
 
+
   function footerHTML(){
-    const n = state.ens ? state.ens.members.length : 0;
     return `<footer>
-      <div class="method">Cómo se calcula: ${n ? `se simulan ${n} versiones posibles del tiempo` : 'se simulan muchas versiones posibles del tiempo'} (GFS, ECMWF e ICON) y se cuenta en cuántas llueve al menos ${RAIN_MM} mm.
-      Si llueve en 7 de cada 10, la probabilidad es 70%. Los porcentajes se redondean de a ${PCT_STEP}.</div>
       Datos de <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.
       No reemplaza alertas oficiales: para eso, consultá el
       <a href="https://www.smn.gob.ar" target="_blank" rel="noopener">SMN</a>.
-      Datos actualizados: ${state.fetchedAt ? new Date(state.fetchedAt).toLocaleString('es-AR', { timeZone:TZ }) : '—'}.
+      Actualizado: ${state.fetchedAt ? new Date(state.fetchedAt).toLocaleString('es-AR', { timeZone:TZ, hour:'2-digit', minute:'2-digit', day:'numeric', month:'numeric' }) : '—'}.
     </footer>`;
   }
 
   // --- Actualización ---
-  let refreshing = false;
-  async function refreshAll(){
-    if(refreshing) return;
-    refreshing = true;
-    setStatus('Actualizando…');
+  const refreshing = {};
+  async function refreshAll(key = cityKey){
+    if(refreshing[key]) return;
+    refreshing[key] = true;
+    const st = stores[key] || (stores[key] = newState());
+    const c = CITIES[key];
+    const isActive = () => key === cityKey;
+    if(isActive()) setStatus('Actualizando…');
     const refreshBtn = document.getElementById('refresh-btn');
-    if(refreshBtn) refreshBtn.disabled = true;
+    if(refreshBtn && isActive()) refreshBtn.disabled = true;
     try{
-      const primary = await fetchPrimary();
+      const primary = await fetchPrimary(c);
       let ens = null;
-      try{ ens = await fetchEnsemble(); }catch(e){ console.error('ensembles falló', e); }
-      state.days = buildDays(primary);
-      state.hp = { times: primary.hourly.time, p: primary.hourly.precipitation_probability || [], t: primary.hourly.temperature_2m || [], w: primary.hourly.wind_speed_10m || [] };
-      if(ens){ state.ens = ens; state.ensFresh = true; } else { state.ensFresh = false; }
-      state.current = primary.current || null;
-      state.fetchedAt = new Date().toISOString();
-      saveCache();
-      await loadTrackRecord();
-      setStatus('Al día · ' + nowLocal().slice(11,16) + ' hs' + (ens ? '' : ' · sin ensembles'));
-      render();
+      try{ ens = await fetchEnsemble(c); }catch(e){ console.error('ensembles falló', e); }
+      st.days = buildDays(primary);
+      st.hp = { times: primary.hourly.time, p: primary.hourly.precipitation_probability || [], t: primary.hourly.temperature_2m || [], w: primary.hourly.wind_speed_10m || [] };
+      if(ens){ st.ens = ens; st.ensFresh = true; } else { st.ensFresh = false; }
+      st.current = primary.current || null;
+      st.fetchedAt = new Date().toISOString();
+      saveCache(key, st);
+      if(isActive()){
+        setStatus('Al día · ' + nowLocal().slice(11,16) + ' hs' + (ens ? '' : ' · sin ensembles'));
+        render();
+      }
     }catch(e){
       console.error(e);
-      if(state.days.length){
+      if(!isActive()) return;
+      if(st.days.length){
         const m = ageMin();
         setStatus('No se pudo actualizar' + (m != null ? ` — mostrando datos de hace ${ageText(m)}.` : '.'));
         render();
@@ -760,18 +740,48 @@ const db = getFirestore(fbApp);
         setStatus('Sin datos');
       }
     } finally {
-      refreshing = false;
-      if(refreshBtn) refreshBtn.disabled = false;
+      refreshing[key] = false;
+      if(refreshBtn && isActive()) refreshBtn.disabled = false;
     }
+  }
+
+  // --- Selector de ciudad ---
+  function renderTabs(){
+    const box = document.getElementById('city-tabs');
+    if(!box) return;
+    box.innerHTML = Object.entries(CITIES).map(([k, c]) =>
+      `<button class="city-tab ${k === cityKey ? 'active' : ''}" data-city="${k}" aria-pressed="${k === cityKey}">${c.name}</button>`).join('');
+    box.querySelectorAll('.city-tab').forEach(b => b.addEventListener('click', () => switchCity(b.dataset.city)));
+    const t = document.getElementById('city-title');
+    if(t) t.textContent = 'Clima ' + city().name;
+    document.title = 'Clima ' + city().name;
+  }
+
+  function switchCity(key){
+    if(!CITIES[key] || key === cityKey) return;
+    cityKey = key;
+    state = stores[key] || (stores[key] = newState());
+    try{ localStorage.setItem(CITY_STORE, key); }catch(e){}
+    try{ history.replaceState(null, '', '#' + key); }catch(e){}
+    renderTabs();
+    if(!state.days.length){
+      const cached = loadCache(key);
+      if(cached && cached.days && cached.days.length){
+        Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, fetchedAt: cached.fetchedAt, current: cached.current || null });
+      }
+    }
+    if(state.days.length){ setStatus('Mostrando datos guardados, actualizando…'); render(); }
+    else { document.getElementById('app').innerHTML = '<div class="loading"><span class="spinner"></span>Consultando modelos meteorológicos…</div>'; }
+    refreshAll(key);
   }
 
   document.getElementById('refresh-btn').addEventListener('click', () => refreshAll());
 
   (function init(){
-    const cached = loadCache();
+    renderTabs();
+    const cached = loadCache(cityKey);
     if(cached && cached.days && cached.days.length){
-      state.days = cached.days; state.ens = cached.ens || null; state.hp = cached.hp || null;
-      state.fetchedAt = cached.fetchedAt; state.current = cached.current || null;
+      Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, fetchedAt: cached.fetchedAt, current: cached.current || null });
       setStatus('Mostrando datos guardados, actualizando…');
       render();
     }
@@ -783,12 +793,15 @@ const db = getFirestore(fbApp);
       const k = nowLocal().slice(0,13);
       if(k !== lastKey){ lastKey = k; render(); }
     }, 30000);
-    setInterval(refreshAll, REFRESH_MS);      // re-consulta cada 15 min
+    setInterval(() => refreshAll(), REFRESH_MS);   // re-consulta cada 15 min (ciudad activa)
     document.addEventListener('visibilitychange', () => {   // al volver a la pestaña
       if(document.visibilityState !== 'visible') return;
       const m = ageMin();
       if(m == null || m * 60000 > 10 * 60 * 1000) refreshAll(); else render();
     });
+    if(typeof window !== 'undefined' && window.addEventListener){
+      window.addEventListener('hashchange', () => switchCity(pickCity()));   // links directos: .../clima/#mardelplata
+    }
   })();
 })();
 </script>
