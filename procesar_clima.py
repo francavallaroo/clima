@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import json
 import requests
 import firebase_admin
@@ -8,32 +9,44 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 # --- Credenciales -------------------------------------------------------------
-# NO subas credenciales.json al repo. En GitHub Actions guardá el contenido del JSON
-# como secret FIREBASE_CREDENTIALS; en tu PC podés seguir usando el archivo local.
+# NO subas credenciales.json al repo. En GitHub Actions el workflow reconstruye el archivo
+# desde el secret FIREBASE_CREDENTIALS; en tu PC podés usar el archivo local.
 cred_env = os.environ.get("FIREBASE_CREDENTIALS")
 cred = credentials.Certificate(json.loads(cred_env)) if cred_env else credentials.Certificate("credenciales.json")
 if not firebase_admin._apps:
     firebase_admin.initialize_app(cred)
 db = firestore.client()
 
-LAT, LON = -31.7333, -60.5333
 TZ = "America/Argentina/Buenos_Aires"
 ENS_MODELS = "gfs025,ecmwf_ifs025,icon_seamless"   # mismos modelos que usa la web
 UMBRAL_LLUVIA_MM = 1.0        # "llovió" = acumulado del día >= 1 mm (igual que la web)
 UMBRAL_PROB_PREDICCION = 50   # "anticipamos lluvia" = probabilidad >= 50 %
 
-# Fecha en hora de Paraná (el servidor suele estar en UTC: sin esto, de noche "hoy" ya es mañana)
+# Ciudades que se siguen. Paraná conserva sus colecciones originales ("historial" y
+# "estadisticas/resumen") para no perder lo ya guardado; las demás usan colecciones propias.
+CIUDADES = {
+    "parana": {
+        "nombre": "Paraná", "lat": -31.7333, "lon": -60.5333,
+        "historial": "historial", "resumen": "resumen",
+    },
+    "mardelplata": {
+        "nombre": "Mar del Plata", "lat": -38.0055, "lon": -57.5426,
+        "historial": "historial_mardelplata", "resumen": "resumen_mardelplata",
+    },
+}
+
+# Fecha en hora de Argentina (el servidor suele estar en UTC: sin esto, de noche "hoy" ya es mañana)
 hoy = datetime.now(ZoneInfo(TZ)).date()
 ayer = hoy - timedelta(days=1)
 manana = hoy + timedelta(days=1)
 
 
-def prob_lluvia_dia(fecha_str):
+def prob_lluvia_dia(c, fecha_str):
     """Probabilidad (%) de que el día acumule >= UMBRAL_LLUVIA_MM, según los ensembles.
     Mismo método que index.html: fracción de miembros con lluvia por modelo, promedio entre modelos."""
     r = requests.get(
         "https://ensemble-api.open-meteo.com/v1/ensemble",
-        params={"latitude": LAT, "longitude": LON, "hourly": "precipitation",
+        params={"latitude": c["lat"], "longitude": c["lon"], "hourly": "precipitation",
                 "models": ENS_MODELS, "timezone": TZ, "forecast_days": 4},
         timeout=30,
     )
@@ -59,8 +72,8 @@ def prob_lluvia_dia(fecha_str):
 
 
 # 1. VERIFICACIÓN DE ACIERTOS (track record) ------------------------------------
-def verificar_prediccion_de_ayer():
-    ref_ayer = db.collection("historial").document(str(ayer))
+def verificar_prediccion_de_ayer(c):
+    ref_ayer = db.collection(c["historial"]).document(str(ayer))
     snap_ayer = ref_ayer.get()
     if not snap_ayer.exists:
         return
@@ -70,7 +83,7 @@ def verificar_prediccion_de_ayer():
 
     real = requests.get(
         "https://api.open-meteo.com/v1/forecast",
-        params={"latitude": LAT, "longitude": LON, "daily": "precipitation_sum",
+        params={"latitude": c["lat"], "longitude": c["lon"], "daily": "precipitation_sum",
                 "timezone": TZ, "past_days": 2, "forecast_days": 1},
         timeout=30,
     ).json().get("daily", {})
@@ -95,43 +108,58 @@ def verificar_prediccion_de_ayer():
         "brier": brier,
     }, merge=True)
 
-    ref_resumen = db.collection("estadisticas").document("resumen")
+    ref_resumen = db.collection("estadisticas").document(c["resumen"])
     snap_resumen = ref_resumen.get()
     previo = snap_resumen.to_dict() if snap_resumen.exists else {}
 
     ultimos = (previo.get("ultimos_30", []) + [acierto])[-30:]
-    detalle = (previo.get("detalle_30", []) + [
-        {"f": str(ayer), "llovio": llovio_real, "predijo": predijimos_lluvia, "p": prob}
-    ])[-30:]
+    # Historial largo (120 días) para poder medir calibración; las métricas del resumen usan los últimos 30
+    detalle = (previo.get("detalle", previo.get("detalle_30", [])) + [
+        {"f": str(ayer), "llovio": llovio_real, "predijo": predijimos_lluvia, "p": prob,
+         "mm": round(lluvia_real_mm, 1)}
+    ])[-120:]
+    ult30 = detalle[-30:]
 
     aciertos = sum(1 for a in ultimos if a)
     total = len(ultimos)
-    llovio_n = sum(1 for d in detalle if d["llovio"])
-    anticipado_n = sum(1 for d in detalle if d["llovio"] and d["predijo"])
-    brier_30 = round(sum(((d["p"] / 100) - (1 if d["llovio"] else 0)) ** 2 for d in detalle) / len(detalle), 3)
+    llovio_n = sum(1 for d in ult30 if d["llovio"])
+    anticipado_n = sum(1 for d in ult30 if d["llovio"] and d["predijo"])
+    brier_30 = round(sum(((d["p"] / 100) - (1 if d["llovio"] else 0)) ** 2 for d in ult30) / len(ult30), 3)
 
     ref_resumen.set({
         "ultimos_30": ultimos,
-        "detalle_30": detalle,
+        "detalle": detalle,
         "aciertos": aciertos,
         "total": total,
         "porcentaje_acierto": round(aciertos / total * 100) if total else 0,
-        "llovio_n": llovio_n,            # días de lluvia en la ventana
+        "llovio_n": llovio_n,                  # días de lluvia en la ventana
         "llovio_anticipado_n": anticipado_n,   # de esos, cuántos habíamos anticipado
-        "brier_30": brier_30,            # 0 = perfecto, 0.25 = tirar una moneda; cuanto más bajo, mejor
+        "brier_30": brier_30,                  # 0 = perfecto, 0.25 = tirar una moneda; cuanto más bajo, mejor
         "actualizado": firestore.SERVER_TIMESTAMP,
     })
 
 
-verificar_prediccion_de_ayer()
-
 # 2. GUARDAR LA PREDICCIÓN DE MAÑANA ---------------------------------------------
-prob_manana = prob_lluvia_dia(str(manana))
-if prob_manana is not None:
-    db.collection("historial").document(str(manana)).set({
-        "fecha": str(manana),
-        "prob_lluvia_pct": prob_manana,
-        "verificado": False,
-    }, merge=True)
+def guardar_prediccion_de_manana(c):
+    prob_manana = prob_lluvia_dia(c, str(manana))
+    if prob_manana is not None:
+        db.collection(c["historial"]).document(str(manana)).set({
+            "fecha": str(manana),
+            "prob_lluvia_pct": prob_manana,
+            "verificado": False,
+        }, merge=True)
 
+
+fallos = []
+for clave, c in CIUDADES.items():
+    try:   # si una ciudad falla, la otra igual se procesa
+        verificar_prediccion_de_ayer(c)
+        guardar_prediccion_de_manana(c)
+        print(f"[{c['nombre']}] ok")
+    except Exception as e:
+        print(f"[{c['nombre']}] ERROR: {e}")
+        fallos.append(clave)
+
+if fallos:
+    sys.exit(1)   # así GitHub Actions marca la corrida en rojo y te enterás
 print("¡Listo! Track record actualizado.")

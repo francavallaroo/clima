@@ -139,6 +139,20 @@
   .city-tabs{ display:flex; gap:8px; margin:6px 0 4px; }
   .city-tab{ flex:1; font-family:var(--font-display); font-weight:600; font-size:15px; padding:11px 10px; border-radius:14px; border:1px solid rgba(255,255,255,0.14); background:rgba(255,255,255,0.05); color:var(--sand); cursor:pointer; }
   .city-tab.active{ background:var(--amber); color:var(--river-deep); border-color:var(--amber); }
+
+  .out-toggle{ display:flex; gap:8px; margin:6px 0 12px; }
+  .out-toggle button{ flex:1; font-family:var(--font-display); font-weight:600; font-size:14px; padding:9px 10px; border-radius:12px; border:1px solid var(--line); background:var(--sand); color:var(--ink); cursor:pointer; }
+  .out-toggle button.active{ background:var(--ink); color:var(--sand); border-color:var(--ink); }
+  .out-sum{ font-size:16px; margin-bottom:10px; }
+  .out-sub{ font-size:12.5px; color:var(--ink-soft); margin-top:2px; }
+  .out-list{ display:flex; flex-direction:column; gap:6px; }
+  .out-row{ display:grid; grid-template-columns:50px 26px 78px 1fr 26px; gap:6px; align-items:center; padding:8px 9px; background:var(--sand); border-radius:10px; font-size:13.5px; }
+  .out-row.far{ opacity:0.72; }
+  .out-day{ font-family:var(--font-mono); font-size:12px; text-transform:capitalize; }
+  .out-t b{ font-weight:700; }
+  .out-rain{ font-size:13px; color:var(--ink-soft); }
+  .out-beach{ text-align:center; }
+  .out-note{ font-size:12px; color:var(--ink-soft); padding:6px 4px 2px; }
 </style>
 </head>
 <body>
@@ -165,7 +179,8 @@
   // Ciudades disponibles (misma zona horaria: Argentina)
   const CITIES = {
     parana:      { name:'Paraná',        lat:-31.7333, lon:-60.5333 },
-    mardelplata: { name:'Mar del Plata', lat:-38.0055, lon:-57.5426 },
+    // 'marine' = punto en el mar frente a la costa (la ciudad cae en tierra y el modelo de olas no devuelve datos ahí)
+    mardelplata: { name:'Mar del Plata', lat:-38.0055, lon:-57.5426, marine:{ lat:-38.08, lon:-57.45 } },
   };
   const CITY_STORE = 'clima-ia-ciudad';
   function pickCity(){
@@ -222,7 +237,7 @@
     return dirs[Math.round(((deg % 360) / 45)) % 8];
   }
 
-  const newState = () => ({ slot:null, days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false });
+  const newState = () => ({ slot:null, outlookN:5, outlook:null, marine:null, days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false });
   const stores = {};
   let state = stores[cityKey] = newState();
   const city = () => CITIES[cityKey];
@@ -244,7 +259,7 @@
   function saveCache(key, st){
     try{
       localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify({
-        days: st.days, ens: st.ens, hp: st.hp, fetchedAt: st.fetchedAt, current: st.current,
+        days: st.days, ens: st.ens, hp: st.hp, marine: st.marine, outlook: st.outlook, fetchedAt: st.fetchedAt, current: st.current,
       }));
     }catch(e){ console.error('No se pudo guardar cache', e); }
   }
@@ -253,17 +268,53 @@
   async function fetchPrimary(c){
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}` +
       `&current=temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,precipitation,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
-      `&hourly=precipitation_probability,temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m` +
+      `&hourly=precipitation_probability,temperature_2m,wind_speed_10m` +
       `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,weather_code,relative_humidity_2m_mean,cloud_cover_mean,uv_index_max,sunrise,sunset` +
-      `&timezone=${encodeURIComponent(TZ)}&forecast_days=4&wind_speed_unit=kn`;
+      `&timezone=${encodeURIComponent(TZ)}&forecast_days=16&wind_speed_unit=kn`;
     const res = await fetch(url);
     if(!res.ok) throw new Error('Fallo el pronóstico principal: ' + res.status);
     return res.json();
   }
 
+  async function fetchMarine(c){
+    if(!c.marine) return null;
+    const url = `https://marine-api.open-meteo.com/v1/marine?latitude=${c.marine.lat}&longitude=${c.marine.lon}` +
+      `&hourly=wave_height,wave_period,sea_surface_temperature&timezone=${encodeURIComponent(TZ)}&forecast_days=10`;
+    const res = await fetch(url);
+    if(!res.ok) throw new Error('Falló el pronóstico de mar: ' + res.status);
+    const h = (await res.json()).hourly;
+    if(!h || !h.time || !h.wave_height || h.wave_height.every(v => v == null)) return null;
+    const waveDay = {};   // altura máxima de ola en horario de playa (9 a 20 h), por día
+    h.time.forEach((t,i) => {
+      const hr = parseInt(t.slice(11,13),10), v = h.wave_height[i];
+      if(hr >= 9 && hr < 20 && v != null) waveDay[t.slice(0,10)] = Math.max(waveDay[t.slice(0,10)] ?? 0, v);
+    });
+    const N = 96;
+    return { times: h.time.slice(0,N), wave: h.wave_height.slice(0,N), period: (h.wave_period || []).slice(0,N), sst: (h.sea_surface_temperature || []).slice(0,N), waveDay };
+  }
+
+  function buildOutlook(primary, ens, marine){
+    const d = primary.daily, wind = {};
+    primary.hourly.time.forEach((t,i) => {          // viento medio en horario de playa (9 a 20 h)
+      const hr = parseInt(t.slice(11,13),10), v = primary.hourly.wind_speed_10m[i];
+      if(hr >= 9 && hr < 20 && v != null) (wind[t.slice(0,10)] = wind[t.slice(0,10)] || []).push(v);
+    });
+    return d.time.map((f,i) => {
+      const o = ens && ens.out ? ens.out[f] : null;
+      const pd = d.precipitation_probability_max ? d.precipitation_probability_max[i] : null;
+      return {
+        f, tmax: d.temperature_2m_max[i], tmin: d.temperature_2m_min[i], code: d.weather_code[i],
+        p:  o ? o.p  : (pd != null ? pd/100 : null),      // sin ensembles: se usa el máximo del modelo principal
+        pb: o ? o.pb : (pd != null ? pd/100 : null),
+        wind: wind[f] ? Math.round((wind[f].reduce((a,b) => a+b, 0) / wind[f].length) * KN_TO_KMH) : null,
+        wave: marine && marine.waveDay && marine.waveDay[f] != null ? marine.waveDay[f] : null,
+      };
+    });
+  }
+
   async function fetchEnsemble(c){
     const url = `https://ensemble-api.open-meteo.com/v1/ensemble?latitude=${c.lat}&longitude=${c.lon}` +
-      `&hourly=precipitation&models=${ENS_MODELS}&timezone=${encodeURIComponent(TZ)}&forecast_days=4`;
+      `&hourly=precipitation&models=${ENS_MODELS}&timezone=${encodeURIComponent(TZ)}&forecast_days=16`;
     const res = await fetch(url);
     if(!res.ok) throw new Error('Fallaron los ensembles: ' + res.status);
     const j = await res.json();
@@ -276,7 +327,16 @@
       members.push({ model: m[1] || 'ens', v: arr.map(x => x == null ? null : Math.round(x*10)/10) });
     });
     if(!members.length) throw new Error('Los ensembles vinieron vacíos');
-    return { times: j.hourly.time, members };
+    // Probabilidad por día para el outlook (ICON solo llega a ~7 días: más allá cuentan los otros modelos)
+    const full = { times: j.hourly.time, members };
+    const out = {};
+    [...new Set(full.times.map(t => t.slice(0,10)))].forEach(d => {
+      const day = rangeStats(d + 'T00:00', nextDay(d) + 'T00:00', RAIN_MM, full);
+      const bch = rangeStats(d + 'T09:00', d + 'T20:00', BLOCK_MM, full);
+      if(day) out[d] = { p: day.p, pb: bch ? bch.p : day.p };
+    });
+    const N = 96;   // el detalle hora a hora solo se guarda para los primeros 4 días
+    return { times: full.times.slice(0,N), members: members.map(m => ({ model: m.model, v: m.v.slice(0,N) })), out };
   }
 
   function buildDays(primary){
@@ -303,7 +363,7 @@
         sunset: primary.daily.sunset ? primary.daily.sunset[i] : null,
       });
     });
-    return Object.values(days).filter(d => d.hours.length >= 20).sort((a,b) => a.fecha.localeCompare(b.fecha));
+    return Object.values(days).filter(d => d.hours.length >= 20).sort((a,b) => a.fecha.localeCompare(b.fecha)).slice(0,4);
   }
 
   // --- Probabilidades a partir de los ensembles ---
@@ -316,8 +376,8 @@
 
   // Probabilidad de que el acumulado en [from, to) sea >= thr mm.
   // Se calcula por modelo (fracción de sus miembros) y se promedian los modelos con el mismo peso.
-  function rangeStats(from, to, thr){
-    const ens = state.ens;
+  function rangeStats(from, to, thr, ensArg){
+    const ens = ensArg || state.ens;
     if(!ens) return null;
     const idx = [];
     ens.times.forEach((t,i) => { if(t >= from && t < to) idx.push(i); });
@@ -482,8 +542,10 @@
       heroHTML(now) +
       `<div class="chip-row">${chipsHTML(days, now)}</div>` +
       verdictHTML(active, an, now) +
+      beachHTML(active, an, now) +
       `<div class="card" id="slot-box">${slotInner(active, now)}</div>` +
       hoursHTML(an) +
+      outlookHTML(now) +
       detailsHTML(active, cat) +
       footerHTML();
 
@@ -492,6 +554,7 @@
     });
     wireSlot(active, now);
     wireBars(an);
+    document.querySelectorAll('.out-toggle button').forEach(b => b.addEventListener('click', () => { state.outlookN = parseInt(b.dataset.n, 10); render(); }));
   }
 
   // Arriba de todo: cómo está el tiempo AHORA
@@ -581,6 +644,127 @@
       </div>
       <ul class="verdict-lines">${lines.map(l => `<li style="display:flex;gap:8px">${l}</li>`).join('')}</ul>
       ${bring.length ? `<div class="section-label">Qué llevar</div><div class="models-row">${bring.map(b => `<span class="model-badge">${b}</span>`).join('')}</div>` : ''}
+    </div>`;
+  }
+
+
+  // --- Playa (solo ciudades con costa configurada) ---
+  function marSlice(key, from, to){
+    const out = [], m = state.marine;
+    if(!m || !m[key]) return out;
+    m.times.forEach((t,i) => { const v = m[key][i]; if(t >= from && t < to && v != null) out.push(v); });
+    return out;
+  }
+  function waveLabel(h){
+    if(h < 0.5) return 'mar calmo';
+    if(h < 1)   return 'olas chicas';
+    if(h < 1.5) return 'olas moderadas';
+    if(h < 2.5) return 'mar movido, olas grandes';
+    return 'mar muy grande';
+  }
+  function waterLabel(t){
+    if(t < 14) return 'muy fría';
+    if(t < 18) return 'fría';
+    if(t < 21) return 'fresca';
+    if(t < 24) return 'agradable';
+    return 'cálida';
+  }
+
+  // Misma regla para la tarjeta de playa y para el pronóstico de varios días. Los datos que faltan no penalizan.
+  function beachRating({ pr, windK, waveMax, tmax }){
+    const against = [];
+    if(pr != null){
+      if(pr >= 0.5) against.push(`lluvia probable (${pctText(pr)})`);
+      else if(pr >= 0.3) against.push(`posible lluvia (${pctText(pr)})`);
+    }
+    if(windK != null){ if(windK >= 40) against.push('viento fuerte'); else if(windK >= 25) against.push('viento molesto'); }
+    if(waveMax != null){ if(waveMax >= 2.5) against.push('mar muy grande'); else if(waveMax >= 1.5) against.push('olas grandes'); }
+    if(tmax != null && tmax < 24) against.push('no hace mucho calor');
+    const bad = (pr != null && pr >= 0.5) || (waveMax != null && waveMax >= 2.5) || (windK != null && windK >= 40);
+    return { level: bad ? 'bad' : (against.length ? 'regular' : 'good'), against };
+  }
+
+  function beachHTML(day, an, now){
+    if(!city().marine || !state.marine || !an) return '';
+    let from = day.fecha + 'T09:00', to = day.fecha + 'T20:00';       // horario de playa
+    if(an.isToday){
+      const nh = hourFloor(now);
+      if(nh > from) from = nh;
+      if(from >= to){ from = nh; to = addHours(nh, 3); }               // si ya es tarde, mostramos las próximas horas
+    }
+    const waves = marSlice('wave', from, to);
+    if(!waves.length) return '';
+    const waveMean = avg(waves), waveMax = Math.max(...waves);
+    const sstv = marSlice('sst', from, to), sst = sstv.length ? avg(sstv) : null;
+    const wv = hpSlice('w', from, to), windK = wv.length ? kmh(avg(wv)) : kmh(day.windMax);
+    const st = rangeStats(from, to, BLOCK_MM), pr = st ? st.p : an.p;
+    const tmax = day.tempMax ?? 0;
+
+    const rate = beachRating({ pr, windK, waveMax, tmax });
+    const against = rate.against;
+    const icon = rate.level === 'good' ? '🏖️' : rate.level === 'regular' ? '⛅' : '🌫️';
+    const title = rate.level === 'good' ? 'Buen día de playa' : rate.level === 'regular' ? 'Día de playa regular' : 'Mejor dejarla para otro día';
+    const sub = against.length ? 'Pesa en contra: ' + against.join(', ') + '.' : 'Todo acompaña: poco viento, mar tranquilo y sin lluvia.';
+
+    return `
+    <div class="card">
+      <div class="card-head"><h2 style="font-size:16px;">🏖️ Playa · ${city().name}</h2></div>
+      <div class="verdict-title" style="margin-top:4px">${icon} ${title}</div>
+      <div class="card-subtitle" style="margin:4px 0 12px">${sub}</div>
+      <div class="stats-grid">
+        <div class="stat-box"><div class="icon">🌊</div><div class="val">${fmtMm(waveMean)} m</div><div class="lbl">Olas · ${waveLabel(waveMean)}${waveMax - waveMean >= 0.3 ? ` (hasta ${fmtMm(waveMax)} m)` : ''}</div></div>
+        ${sst != null ? `<div class="stat-box"><div class="icon">🌡️</div><div class="val">${Math.round(sst)}°</div><div class="lbl">Agua · ${waterLabel(sst)}</div></div>` : ''}
+        <div class="stat-box"><div class="icon">💨</div><div class="val">${windK} km/h</div><div class="lbl">Viento en horario de playa</div></div>
+        <div class="stat-box"><div class="icon">☔</div><div class="val">${pctText(pr)}</div><div class="lbl">Lluvia en horario de playa</div></div>
+      </div>
+      <div class="method">Horario considerado: ${from.slice(11,13)} a ${to.slice(11,13)} h. Es orientativo: en la playa guiate siempre por la bandera y las indicaciones de los guardavidas.</div>
+    </div>`;
+  }
+
+
+  // --- Próximos días (5 o 15) ---
+  function outlookHTML(now){
+    const all = (state.outlook || []).filter(o => o.f >= now.slice(0,10));
+    if(!all.length) return '';
+    const n = state.outlookN === 15 ? 15 : 5;
+    const list = all.slice(0, n);
+    const hasBeach = !!city().marine;
+    const rainWord = p => p == null ? '—' : p < 0.30 ? 'Seco' : p < 0.50 ? 'Puede llover' : 'Lluvia';
+    const dayIcon = (o) => {
+      const e = (wcodeLabel(o.code) || '').split(' ')[0];
+      if(o.p != null && o.p >= 0.5) return '🌧️';
+      if(o.p != null && o.p >= 0.3) return '🌦️';
+      return /[🌧⛈🌦🌨]/u.test(e) || !e || e === '—' ? '☁️' : e;
+    };
+
+    const rated = list.map(o => ({ o, r: hasBeach ? beachRating({ pr: o.pb ?? o.p, windK: o.wind, waveMax: o.wave, tmax: o.tmax }) : null }));
+    let summary;
+    if(hasBeach){
+      const g = rated.filter(x => x.r.level === 'good').length, rg = rated.filter(x => x.r.level === 'regular').length, b = rated.filter(x => x.r.level === 'bad').length;
+      summary = `<div class="out-sum"><b>🏖️ ${g} ${g === 1 ? 'día' : 'días'} de playa</b> de los próximos ${list.length}<div class="out-sub">${rg} aceptable${rg === 1 ? '' : 's'} · ${b} no recomendado${b === 1 ? '' : 's'}</div></div>`;
+    } else {
+      const wet = list.filter(o => o.p != null && o.p >= 0.5).length, maybe = list.filter(o => o.p != null && o.p >= 0.3 && o.p < 0.5).length;
+      summary = `<div class="out-sum"><b>☔ Lluvia en ${wet} ${wet === 1 ? 'día' : 'días'}</b> de los próximos ${list.length}<div class="out-sub">${maybe ? maybe + ' más con posibilidad · ' : ''}${list.length - wet - maybe} secos</div></div>`;
+    }
+
+    const rows = rated.map(({ o, r }, i) => {
+      const lab = i === 0 ? 'Hoy' : new Date(o.f + 'T12:00:00').toLocaleDateString('es-AR', { weekday:'short', day:'numeric' });
+      const beach = hasBeach ? `<span class="out-beach" title="${r.against.join(', ') || 'Todo acompaña'}">${r.level === 'good' ? '🏖️' : r.level === 'regular' ? '⛅' : '✖️'}</span>` : '';
+      const note = i === 8 ? '<div class="out-note">📉 Desde acá el pronóstico es una tendencia: puede cambiar bastante.</div>' : '';
+      return `${note}<div class="out-row ${i >= 8 ? 'far' : ''}"><span class="out-day">${lab}</span><span class="out-ic">${dayIcon(o)}</span><span class="out-t"><b>${Math.round(o.tmax)}°</b> / ${Math.round(o.tmin)}°</span><span class="out-rain">${rainWord(o.p)}${o.p != null ? ' · ' + pctText(o.p) : ''}</span>${beach}</div>`;
+    }).join('');
+
+    const legend = hasBeach
+      ? 'Día de playa (🏖️): sin lluvia, poco viento, mar tranquilo y 24° o más. ⛅ = algo en contra. ✖️ = no recomendado. Los datos de olas llegan hasta unos 10 días.'
+      : '';
+
+    return `
+    <div class="card">
+      <div class="card-head"><h2 style="font-size:16px;">📅 Próximos días</h2></div>
+      <div class="out-toggle"><button class="${n === 5 ? 'active' : ''}" data-n="5">5 días</button><button class="${n === 15 ? 'active' : ''}" data-n="15">15 días</button></div>
+      ${summary}
+      <div class="out-list">${rows}</div>
+      ${legend ? `<div class="method">${legend}</div>` : ''}
     </div>`;
   }
 
@@ -718,10 +902,15 @@
       const primary = await fetchPrimary(c);
       let ens = null;
       try{ ens = await fetchEnsemble(c); }catch(e){ console.error('ensembles falló', e); }
+      let marine = null;
+      try{ marine = await fetchMarine(c); }catch(e){ console.error('mar falló', e); }
       st.days = buildDays(primary);
-      st.hp = { times: primary.hourly.time, p: primary.hourly.precipitation_probability || [], t: primary.hourly.temperature_2m || [], w: primary.hourly.wind_speed_10m || [] };
+      st.outlook = buildOutlook(primary, ens, marine);
+      const N = 96;
+      st.hp = { times: primary.hourly.time.slice(0,N), p: (primary.hourly.precipitation_probability || []).slice(0,N), t: (primary.hourly.temperature_2m || []).slice(0,N), w: (primary.hourly.wind_speed_10m || []).slice(0,N) };
       if(ens){ st.ens = ens; st.ensFresh = true; } else { st.ensFresh = false; }
       st.current = primary.current || null;
+      st.marine = c.marine ? (marine || st.marine) : null;
       st.fetchedAt = new Date().toISOString();
       saveCache(key, st);
       if(isActive()){
@@ -767,7 +956,7 @@
     if(!state.days.length){
       const cached = loadCache(key);
       if(cached && cached.days && cached.days.length){
-        Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, fetchedAt: cached.fetchedAt, current: cached.current || null });
+        Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, marine: cached.marine || null, outlook: cached.outlook || null, fetchedAt: cached.fetchedAt, current: cached.current || null });
       }
     }
     if(state.days.length){ setStatus('Mostrando datos guardados, actualizando…'); render(); }
@@ -781,7 +970,7 @@
     renderTabs();
     const cached = loadCache(cityKey);
     if(cached && cached.days && cached.days.length){
-      Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, fetchedAt: cached.fetchedAt, current: cached.current || null });
+      Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, marine: cached.marine || null, outlook: cached.outlook || null, fetchedAt: cached.fetchedAt, current: cached.current || null });
       setStatus('Mostrando datos guardados, actualizando…');
       render();
     }
