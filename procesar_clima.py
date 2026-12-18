@@ -3,6 +3,7 @@ import re
 import sys
 import json
 import requests
+import nowcast
 import firebase_admin
 from firebase_admin import credentials, firestore
 from datetime import datetime, timedelta
@@ -140,13 +141,23 @@ def verificar_prediccion_de_ayer(c):
 
 
 # 2. GUARDAR LA PREDICCIÓN DE MAÑANA ---------------------------------------------
+# Se calcula la primera vez y se CONGELA en la primera corrida de las 21 h o después. Así lo que se mide
+# es lo que realmente vio la gente la noche anterior (no una versión recalculada minutos antes).
 def guardar_prediccion_de_manana(c):
+    hora = datetime.now(ZoneInfo(TZ)).hour
+    ref = db.collection(c["historial"]).document(str(manana))
+    snap = ref.get()
+    if snap.exists:
+        previo = snap.to_dict()
+        if previo.get("fijada") or hora < 21:
+            return   # ya congelada, o todavía no es la hora de congelarla
     prob_manana = prob_lluvia_dia(c, str(manana))
     if prob_manana is not None:
-        db.collection(c["historial"]).document(str(manana)).set({
+        ref.set({
             "fecha": str(manana),
             "prob_lluvia_pct": prob_manana,
             "verificado": False,
+            "fijada": hora >= 21,
         }, merge=True)
 
 
@@ -160,6 +171,9 @@ for clave, c in CIUDADES.items():
         print(f"[{c['nombre']}] ERROR: {e}")
         fallos.append(clave)
 
+# 3. NOWCAST EN MODO SOMBRA: registra, verifica contra METAR reales y evalúa (no cambia nada en la página)
+fallos += nowcast.ejecutar(db, CIUDADES, firestore.SERVER_TIMESTAMP)
+
 if fallos:
     sys.exit(1)   # así GitHub Actions marca la corrida en rojo y te enterás
-print("¡Listo! Track record actualizado.")
+print("¡Listo! Track record y nowcast actualizados.")

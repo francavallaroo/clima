@@ -1,0 +1,33 @@
+name: Motor Estadístico del Clima
+
+on:
+  schedule:
+    # Una vez por hora (minuto 17: evita el pico de las horas en punto). Hora UTC.
+    - cron: '17 * * * *'
+  workflow_dispatch:   # botón para correrlo a mano desde la pestaña Actions
+
+# Que nunca corran dos a la vez: el motor guarda historial y no debe pisarse
+concurrency:
+  group: motor-clima
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonar el código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar librerías
+        run: pip install requests firebase-admin
+
+      - name: Ejecutar motor de análisis
+        run: python procesar_clima.py
+        env:
+          # El script lee la clave desde esta variable: ya no hace falta crear credenciales.json
+          FIREBASE_CREDENTIALS: ${{ secrets.FIREBASE_CREDENTIALS }}
