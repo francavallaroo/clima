@@ -1,1 +1,13 @@
+# Credenciales y secretos
 credenciales.json
+clima-parana-9bfec4c274d9.json
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Editor
+.vscode/

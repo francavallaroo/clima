@@ -34,6 +34,10 @@ CIUDADES = {
         "nombre": "Mar del Plata", "lat": -38.0055, "lon": -57.5426,
         "historial": "historial_mardelplata", "resumen": "resumen_mardelplata",
     },
+    "puntadeleste": {
+        "nombre": "Punta del Este", "lat": -34.9600, "lon": -54.9450,
+        "historial": "historial_puntadeleste", "resumen": "resumen_puntadeleste",
+    },
 }
 
 # Fecha en hora de Argentina (el servidor suele estar en UTC: sin esto, de noche "hoy" ya es mañana)

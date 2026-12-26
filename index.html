@@ -77,8 +77,8 @@
   .btn:disabled .ic{ animation:spin 0.9s linear infinite; }
   .subtitle{ margin:14px 2px 0; font-size:15px; line-height:1.4; color:var(--text-2); max-width:46ch; }
 
-  .city-tabs{ display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:16px; padding:4px; background:var(--panel-2); border:1px solid var(--rule); border-radius:16px; }
-  .city-tab{ min-height:46px; border:0; border-radius:12px; cursor:pointer; background:transparent; color:var(--text-2); font:600 17px var(--sans); transition:background .15s, color .15s; }
+  .city-tabs{ display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:4px; margin-top:16px; padding:4px; background:var(--panel-2); border:1px solid var(--rule); border-radius:16px; }
+  .city-tab{ min-height:46px; padding:0 4px; border:0; border-radius:12px; cursor:pointer; background:transparent; color:var(--text-2); font:600 16px var(--sans); white-space:nowrap; transition:background .15s, color .15s; }
   .city-tab.active{ background:var(--ink); color:var(--bg); box-shadow:0 6px 14px -8px rgba(15,34,48,0.7); }
 
   /* ===================== Ahora (cielo reactivo) ===================== */
@@ -87,7 +87,7 @@
     position:relative; isolation:isolate; overflow:hidden; margin-top:14px; border-radius:22px; color:var(--h-text);
     background:linear-gradient(165deg,var(--h1),var(--h2) 55%,var(--h3)); box-shadow:var(--shadow);
   }
-  .hero::before{ content:''; position:absolute; z-index:-1; right:-18px; top:-8px; width:210px; height:210px; opacity:0.17;
+  .hero::before{ content:''; position:absolute; z-index:-1; right:-44px; bottom:-50px; width:215px; height:215px; opacity:0.13;
     background:currentColor; -webkit-mask:var(--wm) center/contain no-repeat; mask:var(--wm) center/contain no-repeat; }
   .hero[data-sky="clear"]  { --h1:#6FB7F2; --h2:#A9D6F8; --h3:#E4F1FB; --h-text:#0F2230; --h-text-2:#1F384B; }
   .hero[data-sky="partly"] { --h1:#86BDE8; --h2:#BCD8EE; --h3:#E9F1F7; --h-text:#0F2230; --h-text-2:#1F384B; }
@@ -119,7 +119,7 @@
   .hero-main{ display:flex; align-items:flex-end; gap:16px; padding:4px 20px 22px; }
   .hero-temp{ font:500 clamp(84px,25vw,118px)/0.86 var(--mono); letter-spacing:-0.06em; margin-left:-0.04em; }
   .hero-side{ display:flex; flex-direction:column; gap:5px; min-width:0; padding-bottom:5px; font:500 14.5px/1.3 var(--sans); color:var(--h-text-2); }
-  .hero-sky{ display:flex; align-items:center; gap:8px; font:700 21px/1.1 var(--sans); color:var(--h-text); }
+  .hero-sky{ display:flex; align-items:center; gap:8px; min-width:0; overflow-wrap:anywhere; font:700 21px/1.1 var(--sans); color:var(--h-text); }
   .hero .ic-sun{ color:#FFC933; } .hero .ic-cloud{ color:currentColor; } .hero .ic-rain{ color:#9DB8FF; }
   .hero .stale-note{ margin:0 !important; padding:9px 20px 12px; font-size:13px !important; background:rgba(0,0,0,0.18); color:#FFE29A; }
   .stale-note{ color:var(--warn-text); font-weight:600; }
@@ -241,12 +241,20 @@
     .card{ padding:22px 24px 24px; border-radius:24px; }
     .card.verdict{ padding:28px 28px 24px; }
     .hero-top{ padding:20px 28px 0; } .hero-main{ padding:6px 28px 28px; }
-    .hero::before{ width:260px; height:260px; right:-10px; }
+    .hero::before{ width:270px; height:270px; right:-20px; bottom:-60px; }
     .stats-grid{ grid-template-columns:repeat(3,1fr); }
     .out-row{ grid-template-columns:70px 30px 110px 1fr 34px; }
     .precip-chart{ height:160px; }
   }
+  @media (max-width:440px){
+    /* nombres largos de ciudad (Punta del Este): botón de actualizar solo con el ícono para que el título entre en una línea */
+    .btn{ font-size:0; gap:0; padding:0; width:44px; justify-content:center; }
+    .btn .ic{ width:20px; height:20px; }
+    h1{ font-size:25px; }
+  }
   @media (max-width:360px){
+    .hero-temp{ font-size:72px; } .hero-main{ gap:12px; } .hero-sky{ font-size:18px; }
+    .city-tab{ font-size:14px; }
     .out-row{ grid-template-columns:46px 22px 78px 1fr 22px; gap:5px; }
     h1{ font-size:24px; }
   }
@@ -295,7 +303,7 @@
         <h1 id="city-title">Clima Paraná</h1>
         <p class="mast-status"><span id="status-text">Iniciando…</span></p>
       </div>
-      <button class="btn" id="refresh-btn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-refresh"/></svg>Actualizar</button>
+      <button class="btn" id="refresh-btn" aria-label="Actualizar"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-refresh"/></svg>Actualizar</button>
     </div>
     <p class="subtitle">Más de 100 simulaciones del tiempo: contamos en cuántas llueve para decirte si, cuándo y cuánto.</p>
   </header>
@@ -308,11 +316,13 @@
 <script type="module">
 
 (function(){
-  // Ciudades disponibles (misma zona horaria: Argentina)
+  // Ciudades disponibles. Argentina y Uruguay usan UTC-3 todo el año: la misma zona horaria sirve para todas.
   const CITIES = {
     parana:      { name:'Paraná',        lat:-31.7333, lon:-60.5333 },
     // 'marine' = punto en el mar frente a la costa (la ciudad cae en tierra y el modelo de olas no devuelve datos ahí)
     mardelplata: { name:'Mar del Plata', lat:-38.0055, lon:-57.5426, marine:{ lat:-38.08, lon:-57.45 } },
+    // Uruguay: el organismo oficial de alertas es INUMET. El punto de mar queda del lado de la Brava (océano abierto).
+    puntadeleste: { name:'Punta del Este', lat:-34.9600, lon:-54.9450, marine:{ lat:-35.02, lon:-54.85 }, alerta:{ n:'INUMET', u:'https://www.inumet.gub.uy' } },
   };
   const CITY_STORE = 'clima-ia-ciudad';
   function pickCity(){
@@ -1011,10 +1021,11 @@
 
 
   function footerHTML(){
+    const al = city().alerta || { n:'SMN', u:'https://www.smn.gob.ar' };
     return `<footer>
       Datos de <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.
       No reemplaza alertas oficiales: para eso, consultá el
-      <a href="https://www.smn.gob.ar" target="_blank" rel="noopener">SMN</a>.
+      <a href="${al.u}" target="_blank" rel="noopener">${al.n}</a>.
       Actualizado: ${state.fetchedAt ? new Date(state.fetchedAt).toLocaleString('es-AR', { timeZone:TZ, hour:'2-digit', minute:'2-digit', day:'numeric', month:'numeric' }) : '—'}.
     </footer>`;
   }

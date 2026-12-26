@@ -33,7 +33,7 @@ HORAS_MAX_VERIF = 40                          # pasado esto, una foto sin verifi
 MAX_MUESTRAS = 3000
 
 # Estación de aeropuerto que sirve de "verdad" para cada ciudad
-ESTACION_CIUDAD = {"parana": "SAAP", "mardelplata": "SAZM"}
+ESTACION_CIUDAD = {"parana": "SAAP", "mardelplata": "SAZM", "puntadeleste": "SULS"}
 # Estaciones que sirven para mirar "río arriba" (códigos OACI; si alguna no responde, se ignora)
 ESTACIONES = {
     "SAAP": ("Paraná", -31.7948, -60.4804),
@@ -46,6 +46,8 @@ ESTACIONES = {
     "SAZM": ("Mar del Plata", -37.9342, -57.5733),
     "SAZT": ("Tandil", -37.2374, -59.2279),
     "SAZB": ("Bahía Blanca", -38.7250, -62.1693),
+    "SULS": ("Punta del Este (Laguna del Sauce)", -34.8551, -55.0943),
+    "SUMU": ("Montevideo (Carrasco)", -34.8384, -56.0308),
 }
 HEADERS = {"User-Agent": "clima-parana-nowcast/1.0 (proyecto personal)"}
 
