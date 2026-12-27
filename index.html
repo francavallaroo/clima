@@ -832,12 +832,6 @@
     if(an.source !== 'ens') lines.push(`<span class="stale-note">⚠ Estimación aproximada: no se pudieron cargar los datos más detallados.</span>`);
 
     const bring = bringChips(day, an, now);
-    const modelOrder = ['gfs025', 'ecmwf_ifs025', 'icon_seamless'];
-    const models = (an.source === 'ens' && an.perModel)
-      ? modelOrder.filter(k => an.perModel[k] != null)
-          .concat(Object.keys(an.perModel).filter(k => !modelOrder.includes(k)))
-          .map(k => ({ name: MODEL_NAMES[k] || k.toUpperCase(), p: an.perModel[k] }))
-      : [];
     const sub = an.isToday ? `Lo que queda de hoy (desde las ${pad(parseInt(an.from.slice(11,13),10))}:00 hasta medianoche)` : fmtDate(day.fecha);
 
     return `
@@ -848,7 +842,6 @@
         <div class="verdict-pct" title="Probabilidad de que caiga al menos ${RAIN_MM} mm">${pctText(an.p)}</div>
       </div>
       <ul class="verdict-lines">${lines.map(l => `<li style="display:flex;gap:8px">${l}</li>`).join('')}</ul>
-      ${models.length ? `<div class="section-label">Según cada modelo</div><div class="models-row">${models.map(m => `<span class="model-badge">${m.name} ${pctText(m.p)}</span>`).join('')}</div>` : ''}
       ${bring.length ? `<div class="section-label">Qué llevar</div><div class="models-row">${bring.map(b => `<span class="model-badge">${b}</span>`).join('')}</div>` : ''}
     </div>`;
   }
