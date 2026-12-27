@@ -318,12 +318,15 @@
 (function(){
   // Ciudades disponibles. Argentina y Uruguay usan UTC-3 todo el año: la misma zona horaria sirve para todas.
   const CITIES = {
-    parana:      { name:'Paraná',        lat:-31.7333, lon:-60.5333 },
+    parana:      { name:'Paraná',        lat:-31.7333, lon:-60.5333, resumen:'resumen' },
     // 'marine' = punto en el mar frente a la costa (la ciudad cae en tierra y el modelo de olas no devuelve datos ahí)
-    mardelplata: { name:'Mar del Plata', lat:-38.0055, lon:-57.5426, marine:{ lat:-38.08, lon:-57.45 } },
+    // 'coast' = orientación de la costa para distinguir viento de mar/tierra (en ° desde donde viene el viento)
+    mardelplata: { name:'Mar del Plata', lat:-38.0055, lon:-57.5426, resumen:'resumen_mardelplata', marine:{ lat:-38.08, lon:-57.45 }, coast:{ type:'linear', seaFrom:35, seaTo:215 } },
     // Uruguay: el organismo oficial de alertas es INUMET. El punto de mar queda del lado de la Brava (océano abierto).
-    puntadeleste: { name:'Punta del Este', lat:-34.9600, lon:-54.9450, marine:{ lat:-35.02, lon:-54.85 }, alerta:{ n:'INUMET', u:'https://www.inumet.gub.uy' } },
+    puntadeleste: { name:'Punta del Este', lat:-34.9600, lon:-54.9450, resumen:'resumen_puntadeleste', marine:{ lat:-35.02, lon:-54.85 }, coast:{ type:'peninsula' }, alerta:{ n:'INUMET', u:'https://www.inumet.gub.uy' } },
   };
+  const FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/clima-parana/databases/(default)/documents/estadisticas/';
+  const MIN_TRACK_DAYS = 7;
   const CITY_STORE = 'clima-ia-ciudad';
   function pickCity(){
     try{
@@ -379,7 +382,7 @@
     return dirs[Math.round(((deg % 360) / 45)) % 8];
   }
 
-  const newState = () => ({ slot:null, outlookN:5, outlook:null, marine:null, days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false });
+  const newState = () => ({ slot:null, outlookN:5, outlook:null, marine:null, days:[], ens:null, hp:null, activeId:null, fetchedAt:null, current:null, ensFresh:false, trackRecord:null });
   const stores = {};
   let state = stores[cityKey] = newState();
   const city = () => CITIES[cityKey];
@@ -401,9 +404,35 @@
   function saveCache(key, st){
     try{
       localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify({
-        days: st.days, ens: st.ens, hp: st.hp, marine: st.marine, outlook: st.outlook, fetchedAt: st.fetchedAt, current: st.current,
+        days: st.days, ens: st.ens, hp: st.hp, marine: st.marine, outlook: st.outlook, fetchedAt: st.fetchedAt, current: st.current, trackRecord: st.trackRecord,
       }));
     }catch(e){ console.error('No se pudo guardar cache', e); }
+  }
+
+  function fsNum(field){
+    if(!field || field.nullValue !== undefined) return null;
+    if(field.integerValue !== undefined) return parseInt(field.integerValue, 10);
+    if(field.doubleValue !== undefined) return parseFloat(field.doubleValue);
+    return null;
+  }
+
+  async function fetchTrackRecord(c){
+    if(!c.resumen) return null;
+    const res = await fetch(FIRESTORE_BASE + encodeURIComponent(c.resumen));
+    if(!res.ok) return null;
+    const f = (await res.json()).fields;
+    if(!f) return null;
+    const total = fsNum(f.total);
+    const aciertos = fsNum(f.aciertos);
+    const pct = fsNum(f.porcentaje_acierto);
+    if(total == null || pct == null) return null;
+    return {
+      total,
+      aciertos,
+      porcentaje_acierto: pct,
+      brier_30: fsNum(f.brier_30),
+      brier_skill_30: fsNum(f.brier_skill_30),
+    };
   }
 
   // --- Datos ---
@@ -708,14 +737,17 @@
     const m = ageMin();
     const stale = m != null && m * 60000 > STALE_MS;
     const asOf = c && c.time ? c.time.slice(11,16) : null;
+    const wSpd = c && c.wind_speed_10m != null ? kmh(c.wind_speed_10m) : null;
+    const wDir = c && c.wind_direction_10m != null ? degToCompass(c.wind_direction_10m) : '';
     return `
     <div class="hero">
-      <div class="hero-top"><span>${city().name} · ahora</span><span>${asOf ? 'medido a las ' + asOf + ' hs' : ''}</span></div>
+      <div class="hero-top"><span>${city().name} · ahora</span><span>${asOf ? 'actualizado a las ' + asOf + ' hs' : ''}</span></div>
       <div class="hero-main">
         <div class="hero-temp">${temp}°</div>
         <div class="hero-side">
           <div class="hero-sky">${c ? wcodeLabel(c.weather_code) : ''}</div>
           ${feels != null ? `<div>Sensación de ${feels}°</div>` : ''}
+          ${wSpd != null ? `<div>Viento ${wSpd} km/h${wDir ? ' ' + wDir : ''}</div>` : ''}
           ${today ? `<div>Hoy: mín ${Math.round(today.tempMin)}° · máx ${Math.round(today.tempMax)}°</div>` : ''}
         </div>
       </div>
@@ -730,6 +762,24 @@
       const label = d.fecha === now.slice(0,10) ? 'Hoy' : fmtDate(d.fecha).split(',')[0];
       return `<button class="day-chip ${active}" data-fecha="${d.fecha}">${label} · ${Math.round(d.tempMax ?? 0)}° · 💧${a ? pctText(a.p) : '--'}</button>`;
     }).join('');
+  }
+
+  function coastWindInfo(cityObj, deg){
+    const coast = cityObj && cityObj.coast;
+    if(!coast || deg == null) return null;
+    const d = ((deg % 360) + 360) % 360;
+    if(coast.type === 'linear'){
+      const fromSea = d >= coast.seaFrom && d <= coast.seaTo;
+      if(fromSea) return { kind:'sea', label:'viento de mar (más fresco)', cold: d >= 135 && d <= 225 };
+      return { kind:'land', label:'viento de tierra (más templado)', cold:false };
+    }
+    if(coast.type === 'peninsula'){
+      if(d >= 35 && d < 160)  return { kind:'brava_sea', label:'de mar en la Brava · más reparo en la Mansa', cold: d >= 120 };
+      if(d >= 160 && d < 205) return { kind:'south',     label:'viento sur (fresco en ambas costas)', cold:true };
+      if(d >= 205 && d < 340) return { kind:'mansa_sea', label:'del Río en la Mansa · más reparo en la Brava', cold: d <= 250 };
+      return { kind:'land', label:'viento norte (de tierra, más templado)', cold:false };
+    }
+    return null;
   }
 
   function bringChips(day, an, now){
@@ -749,7 +799,14 @@
     }
     const lateToday = an && an.isToday && parseInt(now.slice(11,13),10) >= 18;
     if(day.uvMax != null && day.uvMax >= 6 && !lateToday) out.push('🧴 Protector solar');
-    if(kmh(day.windMax) >= 40) out.push('💨 Mucho viento');
+    const windMaxK = kmh(day.windMax);
+    if(windMaxK >= 40) out.push('💨 Mucho viento');
+    const cw = coastWindInfo(city(), day.dirDominant);
+    if(cw && windMaxK >= 20){
+      if(cw.cold && tmax != null && tmax < 28) out.push('🧥 Abrigo extra (viento fresco del mar)');
+      if(cw.kind === 'brava_sea') out.push('🏖️ Más reparo en la Mansa');
+      else if(cw.kind === 'mansa_sea') out.push('🏖️ Más reparo en la Brava');
+    }
     return out;
   }
 
@@ -775,6 +832,12 @@
     if(an.source !== 'ens') lines.push(`<span class="stale-note">⚠ Estimación aproximada: no se pudieron cargar los datos más detallados.</span>`);
 
     const bring = bringChips(day, an, now);
+    const modelOrder = ['gfs025', 'ecmwf_ifs025', 'icon_seamless'];
+    const models = (an.source === 'ens' && an.perModel)
+      ? modelOrder.filter(k => an.perModel[k] != null)
+          .concat(Object.keys(an.perModel).filter(k => !modelOrder.includes(k)))
+          .map(k => ({ name: MODEL_NAMES[k] || k.toUpperCase(), p: an.perModel[k] }))
+      : [];
     const sub = an.isToday ? `Lo que queda de hoy (desde las ${pad(parseInt(an.from.slice(11,13),10))}:00 hasta medianoche)` : fmtDate(day.fecha);
 
     return `
@@ -785,6 +848,7 @@
         <div class="verdict-pct" title="Probabilidad de que caiga al menos ${RAIN_MM} mm">${pctText(an.p)}</div>
       </div>
       <ul class="verdict-lines">${lines.map(l => `<li style="display:flex;gap:8px">${l}</li>`).join('')}</ul>
+      ${models.length ? `<div class="section-label">Según cada modelo</div><div class="models-row">${models.map(m => `<span class="model-badge">${m.name} ${pctText(m.p)}</span>`).join('')}</div>` : ''}
       ${bring.length ? `<div class="section-label">Qué llevar</div><div class="models-row">${bring.map(b => `<span class="model-badge">${b}</span>`).join('')}</div>` : ''}
     </div>`;
   }
@@ -803,6 +867,11 @@
     if(h < 1.5) return 'olas moderadas';
     if(h < 2.5) return 'mar movido, olas grandes';
     return 'mar muy grande';
+  }
+  function periodLabel(sec){
+    if(sec < 7) return 'mar corto/picado';
+    if(sec < 10) return 'período medio';
+    return 'swell largo';
   }
   function waterLabel(t){
     if(t < 14) return 'muy fría';
@@ -837,8 +906,11 @@
     const waves = marSlice('wave', from, to);
     if(!waves.length) return '';
     const waveMean = avg(waves), waveMax = Math.max(...waves);
+    const periods = marSlice('period', from, to), periodMean = periods.length ? avg(periods) : null;
     const sstv = marSlice('sst', from, to), sst = sstv.length ? avg(sstv) : null;
     const wv = hpSlice('w', from, to), windK = wv.length ? kmh(avg(wv)) : kmh(day.windMax);
+    const cw = coastWindInfo(city(), day.dirDominant);
+    const windDirLbl = day.dirDominant != null ? ' ' + degToCompass(day.dirDominant) : '';
     const st = rangeStats(from, to, BLOCK_MM), pr = st ? st.p : an.p;
     const tmax = day.tempMax ?? 0;
 
@@ -854,9 +926,9 @@
       <div class="verdict-title" style="margin-top:4px">${icon} ${title}</div>
       <div class="card-subtitle" style="margin:4px 0 12px">${sub}</div>
       <div class="stats-grid">
-        <div class="stat-box"><div class="icon">🌊</div><div class="val">${fmtMm(waveMean)} m</div><div class="lbl">Olas · ${waveLabel(waveMean)}${waveMax - waveMean >= 0.3 ? ` (hasta ${fmtMm(waveMax)} m)` : ''}</div></div>
+        <div class="stat-box"><div class="icon">🌊</div><div class="val">${fmtMm(waveMean)} m</div><div class="lbl">Olas · ${waveLabel(waveMean)}${waveMax - waveMean >= 0.3 ? ` (hasta ${fmtMm(waveMax)} m)` : ''}${periodMean != null ? ` · ${Math.round(periodMean)} s (${periodLabel(periodMean)})` : ''}</div></div>
         ${sst != null ? `<div class="stat-box"><div class="icon">🌡️</div><div class="val">${Math.round(sst)}°</div><div class="lbl">Agua · ${waterLabel(sst)}</div></div>` : ''}
-        <div class="stat-box"><div class="icon">💨</div><div class="val">${windK} km/h</div><div class="lbl">Viento en horario de playa</div></div>
+        <div class="stat-box"><div class="icon">💨</div><div class="val">${windK} km/h${windDirLbl}</div><div class="lbl">${cw ? cw.label : 'Viento en horario de playa'}</div></div>
         <div class="stat-box"><div class="icon">☔</div><div class="val">${pctText(pr)}</div><div class="lbl">Lluvia en horario de playa</div></div>
       </div>
       <div class="method">Horario considerado: ${from.slice(11,13)} a ${to.slice(11,13)} h. Es orientativo: en la playa guiate siempre por la bandera y las indicaciones de los guardavidas.</div>
@@ -1022,7 +1094,14 @@
 
   function footerHTML(){
     const al = city().alerta || { n:'SMN', u:'https://www.smn.gob.ar' };
+    const tr = state.trackRecord;
+    const showTr = tr && tr.total >= MIN_TRACK_DAYS;
+    const bssTitle = showTr && tr.brier_skill_30 != null ? ` title="Brier Skill Score: ${tr.brier_skill_30}"` : '';
+    const trHTML = showTr
+      ? `<div style="margin-bottom:8px"><span class="model-badge"${bssTitle}>🎯 Acierto últimos ${tr.total} días: ${tr.porcentaje_acierto}%${tr.brier_skill_30 != null ? ` · BSS ${tr.brier_skill_30}` : ''}</span></div>`
+      : '';
     return `<footer>
+      ${trHTML}
       Datos de <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.
       No reemplaza alertas oficiales: para eso, consultá el
       <a href="${al.u}" target="_blank" rel="noopener">${al.n}</a>.
@@ -1047,6 +1126,7 @@
       try{ ens = await fetchEnsemble(c); }catch(e){ console.error('ensembles falló', e); }
       let marine = null;
       try{ marine = await fetchMarine(c); }catch(e){ console.error('mar falló', e); }
+      try{ const tr = await fetchTrackRecord(c); if(tr) st.trackRecord = tr; }catch(e){ console.error('track record falló', e); }
       st.days = buildDays(primary);
       st.outlook = buildOutlook(primary, ens, marine);
       const N = 96;
@@ -1099,7 +1179,7 @@
     if(!state.days.length){
       const cached = loadCache(key);
       if(cached && cached.days && cached.days.length){
-        Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, marine: cached.marine || null, outlook: cached.outlook || null, fetchedAt: cached.fetchedAt, current: cached.current || null });
+        Object.assign(state, { days: cached.days, ens: cached.ens || null, hp: cached.hp || null, marine: cached.marine || null, outlook: cached.outlook || null, fetchedAt: cached.fetchedAt, current: cached.current || null, trackRecord: cached.trackRecord || null });
       }
     }
     if(state.days.length){ setStatus('Mostrando datos guardados, actualizando…'); render(); }

@@ -46,9 +46,23 @@ ayer = hoy - timedelta(days=1)
 manana = hoy + timedelta(days=1)
 
 
+def calcular_brier_skill(brier_val, llovio_n, n):
+    """Brier Skill Score respecto de la tasa base de lluvia de la ventana.
+    1 = perfecto, 0 = igual que predecir siempre la tasa base, <0 = peor que la tasa base.
+    Si la tasa base es 0 % o 100 % (sin varianza), devuelve (None, p_base)."""
+    if not n:
+        return None, None
+    p_base = llovio_n / n
+    brier_ref = p_base * (1 - p_base)
+    if brier_ref == 0:
+        return None, round(p_base, 3)
+    return round(1 - (brier_val / brier_ref), 3), round(p_base, 3)
+
+
 def prob_lluvia_dia(c, fecha_str):
     """Probabilidad (%) de que el día acumule >= UMBRAL_LLUVIA_MM, según los ensembles.
-    Mismo método que index.html: fracción de miembros con lluvia por modelo, promedio entre modelos."""
+    Mismo método que index.html: fracción de miembros con lluvia por modelo, promedio entre modelos.
+    Devuelve (prob_promedio_pct, {modelo: prob_pct})."""
     r = requests.get(
         "https://ensemble-api.open-meteo.com/v1/ensemble",
         params={"latitude": c["lat"], "longitude": c["lon"], "hourly": "precipitation",
@@ -59,7 +73,7 @@ def prob_lluvia_dia(c, fecha_str):
     h = r.json()["hourly"]
     idx = [i for i, t in enumerate(h["time"]) if t.startswith(fecha_str)]
     if not idx:
-        return None
+        return None, {}
     por_modelo = {}
     for k, serie in h.items():
         m = re.match(r"^precipitation(?:_member\d+)?(?:_(.+))?$", k)
@@ -71,9 +85,10 @@ def prob_lluvia_dia(c, fecha_str):
         total = sum(v or 0 for v in vals)
         por_modelo.setdefault(m.group(1) or "ens", []).append(total >= UMBRAL_LLUVIA_MM)
     if not por_modelo:
-        return None
-    fracs = [sum(v) / len(v) for v in por_modelo.values()]
-    return round(100 * sum(fracs) / len(fracs))
+        return None, {}
+    fracs = {mod: sum(v) / len(v) for mod, v in por_modelo.items()}
+    por_modelo_pct = {mod: round(100 * f) for mod, f in fracs.items()}
+    return round(100 * sum(fracs.values()) / len(fracs)), por_modelo_pct
 
 
 # 1. VERIFICACIÓN DE ACIERTOS (track record) ------------------------------------
@@ -104,14 +119,22 @@ def verificar_prediccion_de_ayer(c):
     predijimos_lluvia = prob >= UMBRAL_PROB_PREDICCION
     acierto = llovio_real == predijimos_lluvia
     brier = round(((prob / 100) - (1 if llovio_real else 0)) ** 2, 4)
+    prob_por_modelo = datos_ayer.get("prob_por_modelo") or {}
+    brier_por_modelo = {
+        mod: round(((p / 100) - (1 if llovio_real else 0)) ** 2, 4)
+        for mod, p in prob_por_modelo.items()
+    }
 
-    ref_ayer.set({
+    payload_ayer = {
         "verificado": True,
         "lluvia_real_mm": lluvia_real_mm,
         "llovio_real": llovio_real,
         "acierto": acierto,
         "brier": brier,
-    }, merge=True)
+    }
+    if brier_por_modelo:
+        payload_ayer["brier_por_modelo"] = brier_por_modelo
+    ref_ayer.set(payload_ayer, merge=True)
 
     ref_resumen = db.collection("estadisticas").document(c["resumen"])
     snap_resumen = ref_resumen.get()
@@ -119,17 +142,20 @@ def verificar_prediccion_de_ayer(c):
 
     ultimos = (previo.get("ultimos_30", []) + [acierto])[-30:]
     # Historial largo (120 días) para poder medir calibración; las métricas del resumen usan los últimos 30
-    detalle = (previo.get("detalle", previo.get("detalle_30", [])) + [
-        {"f": str(ayer), "llovio": llovio_real, "predijo": predijimos_lluvia, "p": prob,
-         "mm": round(lluvia_real_mm, 1)}
-    ])[-120:]
+    nuevo_detalle = {"f": str(ayer), "llovio": llovio_real, "predijo": predijimos_lluvia, "p": prob,
+                     "mm": round(lluvia_real_mm, 1)}
+    if prob_por_modelo:
+        nuevo_detalle["pm"] = prob_por_modelo
+    detalle = (previo.get("detalle", previo.get("detalle_30", [])) + [nuevo_detalle])[-120:]
     ult30 = detalle[-30:]
 
     aciertos = sum(1 for a in ultimos if a)
     total = len(ultimos)
     llovio_n = sum(1 for d in ult30 if d["llovio"])
     anticipado_n = sum(1 for d in ult30 if d["llovio"] and d["predijo"])
-    brier_30 = round(sum(((d["p"] / 100) - (1 if d["llovio"] else 0)) ** 2 for d in ult30) / len(ult30), 3)
+    brier_raw = sum(((d["p"] / 100) - (1 if d["llovio"] else 0)) ** 2 for d in ult30) / len(ult30)
+    brier_30 = round(brier_raw, 3)
+    brier_skill_30, tasa_base_lluvia_30 = calcular_brier_skill(brier_raw, llovio_n, len(ult30))
 
     ref_resumen.set({
         "ultimos_30": ultimos,
@@ -140,6 +166,8 @@ def verificar_prediccion_de_ayer(c):
         "llovio_n": llovio_n,                  # días de lluvia en la ventana
         "llovio_anticipado_n": anticipado_n,   # de esos, cuántos habíamos anticipado
         "brier_30": brier_30,                  # 0 = perfecto, 0.25 = tirar una moneda; cuanto más bajo, mejor
+        "brier_skill_30": brier_skill_30,      # >0 = le gana a la tasa base; None si tasa base 0% o 100%
+        "tasa_base_lluvia_30": tasa_base_lluvia_30,
         "actualizado": firestore.SERVER_TIMESTAMP,
     })
 
@@ -155,14 +183,17 @@ def guardar_prediccion_de_manana(c):
         previo = snap.to_dict()
         if previo.get("fijada") or hora < 21:
             return   # ya congelada, o todavía no es la hora de congelarla
-    prob_manana = prob_lluvia_dia(c, str(manana))
+    prob_manana, prob_por_modelo = prob_lluvia_dia(c, str(manana))
     if prob_manana is not None:
-        ref.set({
+        payload = {
             "fecha": str(manana),
             "prob_lluvia_pct": prob_manana,
             "verificado": False,
             "fijada": hora >= 21,
-        }, merge=True)
+        }
+        if prob_por_modelo:
+            payload["prob_por_modelo"] = prob_por_modelo
+        ref.set(payload, merge=True)
 
 
 fallos = []
